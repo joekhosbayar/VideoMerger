@@ -97,9 +97,16 @@ class ClipInfo:
     video_codec: str
     audio_codec: str | None         # None when the clip has no audio stream
     audio_sample_rate: int | None
-    audio_channels: int | None
+    audio_layout: str | None        # ffmpeg's layout token: "mono", "stereo", "5.1"
     extension: str                  # lowercased suffix
 ```
+
+`audio_layout` holds ffmpeg's own layout token rather than a channel count. The
+gate only needs equality, and the token is what the `aformat` filter consumes, so
+a count would only have to be converted back.
+
+Python in `env/` is 3.8.8 despite the README claiming 3.10+, so these annotations
+require `from __future__ import annotations`.
 
 `read_frames()` is not used as the probe because it exposes no audio sample rate or
 channel layout, both of which the passthrough gate needs. It *is* used as a test
@@ -124,7 +131,7 @@ requires every clip in the group to agree on *all* of:
 - `extension`
 - `video_codec`
 - `audio_codec` — including all-absent, which is a valid uniform state
-- `audio_sample_rate` and `audio_channels`
+- `audio_sample_rate` and `audio_layout`
 
 Codec and audio parameters are part of the gate because dimensions alone are not
 sufficient: two 1920x1080/30fps `.mp4` clips can still be H.264 versus HEVC, or
