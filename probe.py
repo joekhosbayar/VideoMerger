@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -96,3 +97,31 @@ def parse_ffmpeg_stderr(stderr: str, path: Path) -> ClipInfo:
         audio_layout=audio_layout,
         extension=path.suffix.lower(),
     )
+
+
+def probe_clip(path: Path, ffmpeg_exe: str) -> ClipInfo:
+    """Read one clip's metadata.
+
+    `ffmpeg -i` with no output file always exits non-zero and writes its report
+    to stderr, so the return code is deliberately ignored.
+    """
+    try:
+        completed = subprocess.run(
+            [ffmpeg_exe, "-i", str(Path(path).absolute())],
+            capture_output=True, text=True,
+        )
+    except OSError as exc:
+        raise ProbeError(f"Could not run ffmpeg on {path}: {exc}") from exc
+    return parse_ffmpeg_stderr(completed.stderr, Path(path))
+
+
+def probe_clips(paths, ffmpeg_exe: str, on_progress=None) -> list[ClipInfo]:
+    """Probe clips in order. on_progress(index, total, path) is called per clip."""
+    paths = list(paths)
+    infos = []
+    for index, path in enumerate(paths, 1):
+        if on_progress:
+            on_progress(index, len(paths), path)
+        infos.append(probe_clip(path, ffmpeg_exe))
+    return infos
+
