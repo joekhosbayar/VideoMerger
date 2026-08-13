@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class ProbeError(Exception):
+    """Raised when a clip's metadata cannot be read or understood."""
+
+
+@dataclass(frozen=True)
+class ClipInfo:
+    path: Path
+    coded_size: tuple[int, int]
+    display_size: tuple[int, int]
+    rotate: int
+    fps: float
+    duration: float
+    video_codec: str
+    audio_codec: str | None
+    audio_sample_rate: int | None
+    audio_layout: str | None
+    extension: str
+
+
+_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
+_VIDEO_LINE_RE = re.compile(r"^\s*Stream #\d+:\d+.*?: Video:\s*(.+)$", re.MULTILINE)
+_AUDIO_LINE_RE = re.compile(r"^\s*Stream #\d+:\d+.*?: Audio:\s*(.+)$", re.MULTILINE)
+_CODEC_RE = re.compile(r"^([A-Za-z0-9_]+)")
+# Requires a ", " delimiter before the dimensions so the hexadecimal fourcc in
+# "(avc1 / 0x31637661)" cannot be misread as 0 x 31637661.
+_SIZE_RE = re.compile(r",\s(\d{2,5})x(\d{2,5})(?=[\s,\[]|$)")
+_FPS_RE = re.compile(r",\s*([\d.]+)\s*fps\b")
+_ROTATE_RE = re.compile(r"^\s*rotate\s*:\s*(-?\d+)\s*$", re.MULTILINE)
+_DISPLAYMATRIX_RE = re.compile(r"displaymatrix:\s*rotation of\s*(-?[\d.]+)\s*degrees")
+_SAMPLE_RATE_RE = re.compile(r",\s*(\d+)\s*Hz\b")
+_LAYOUT_RE = re.compile(r",\s*\d+\s*Hz,\s*([^,]+?)\s*,")
+
+
+def _parse_rotation(stderr: str) -> int:
+    match = _ROTATE_RE.search(stderr)
+    if match:
+        return int(match.group(1)) % 360
+    match = _DISPLAYMATRIX_RE.search(stderr)
+    if match:
+        return int(round(float(match.group(1)))) % 360
+    return 0
+
+
+def parse_ffmpeg_stderr(stderr: str, path: Path) -> ClipInfo:
+    video_match = _VIDEO_LINE_RE.search(stderr)
+    if not video_match:
+        raise ProbeError(f"No video stream found in {path}")
+    video_line = video_match.group(1)
+
+    codec_match = _CODEC_RE.match(video_line)
+    size_match = _SIZE_RE.search(video_line)
+    fps_match = _FPS_RE.search(video_line)
+    if not (codec_match and size_match and fps_match):
+        raise ProbeError(f"Could not parse video stream of {path}: {video_line!r}")
+
+    coded_size = (int(size_match.group(1)), int(size_match.group(2)))
+    rotate = _parse_rotation(stderr)
+    display_size = (coded_size[1], coded_size[0]) if rotate in (90, 270) else coded_size
+
+    duration_match = _DURATION_RE.search(stderr)
+    if not duration_match:
+        raise ProbeError(f"Could not parse duration of {path}")
+    hours, minutes, seconds = duration_match.groups()
+    duration = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+    audio_codec = audio_sample_rate = audio_layout = None
+    audio_match = _AUDIO_LINE_RE.search(stderr)
+    if audio_match:
+        audio_line = audio_match.group(1)
+        audio_codec_match = _CODEC_RE.match(audio_line)
+        rate_match = _SAMPLE_RATE_RE.search(audio_line)
+        layout_match = _LAYOUT_RE.search(audio_line)
+        if not (audio_codec_match and rate_match and layout_match):
+            raise ProbeError(f"Could not parse audio stream of {path}: {audio_line!r}")
+        audio_codec = audio_codec_match.group(1)
+        audio_sample_rate = int(rate_match.group(1))
+        audio_layout = layout_match.group(1)
+
+    return ClipInfo(
+        path=path,
+        coded_size=coded_size,
+        display_size=display_size,
+        rotate=rotate,
+        fps=float(fps_match.group(1)),
+        duration=duration,
+        video_codec=codec_match.group(1),
+        audio_codec=audio_codec,
+        audio_sample_rate=audio_sample_rate,
+        audio_layout=audio_layout,
+        extension=path.suffix.lower(),
+    )
