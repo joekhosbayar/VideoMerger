@@ -216,4 +216,69 @@ def target_fps(clips: list[ClipInfo]) -> float:
     return max(counts.items(), key=lambda item: (item[1], item[0]))[0]
 
 
+class TargetSelector:
+    """Prompts for a target dimension, remembering a reused answer.
+
+    `forced` short-circuits every prompt, which is how --target-dimension works.
+    input_fn/output_fn are injected so the flow is testable without a terminal.
+    """
+
+    def __init__(self, forced: tuple[int, int] | None = None, input_fn=input, output_fn=print):
+        self._forced = forced
+        self._input = input_fn
+        self._output = output_fn
+        self._reused: tuple[int, int] | None = None
+
+    def select(self, label: str, clips: list[ClipInfo], remaining: int) -> tuple[int, int]:
+        if self._forced is not None:
+            return self._forced
+        if self._reused is not None:
+            return self._reused
+
+        menu = build_target_menu(clips)
+        self._print_menu(label, menu)
+        choice = self._ask_choice(menu)
+
+        if remaining > 0 and self._ask_reuse(choice, remaining):
+            self._reused = choice
+        return choice
+
+    def _print_menu(self, label: str, menu: list[MenuEntry]) -> None:
+        self._output(f"\n[{label}] mixed dimensions:\n")
+        self._output("  Detected:")
+        for index, entry in enumerate(menu, 1):
+            if entry.count is None:
+                continue
+            marker = "  [most common]" if index == 1 else ""
+            self._output(f"   {index}. {entry.label}  ({entry.count} clips){marker}")
+        self._output("\n  Presets:")
+        for index, entry in enumerate(menu, 1):
+            if entry.count is not None:
+                continue
+            self._output(f"   {index}. {entry.label}")
+
+    def _ask_choice(self, menu: list[MenuEntry]) -> tuple[int, int]:
+        while True:
+            answer = self._input("\nChoose target [1]: ").strip()
+            if not answer:
+                return menu[0].dimension
+            try:
+                index = int(answer)
+            except ValueError:
+                self._output(f"  Not a number: {answer!r}")
+                continue
+            if 1 <= index <= len(menu):
+                return menu[index - 1].dimension
+            self._output(f"  Choose between 1 and {len(menu)}.")
+
+    def _ask_reuse(self, choice: tuple[int, int], remaining: int) -> bool:
+        plural = "group" if remaining == 1 else "groups"
+        answer = self._input(
+            f"  Apply {choice[0]}x{choice[1]} to the other {remaining} "
+            f"non-uniform {plural} too? [Y/n]: "
+        ).strip().lower()
+        return answer in ("", "y", "yes")
+
+
+
 
