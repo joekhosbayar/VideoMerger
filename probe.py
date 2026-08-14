@@ -125,3 +125,42 @@ def probe_clips(paths, ffmpeg_exe: str, on_progress=None) -> list[ClipInfo]:
         infos.append(probe_clip(path, ffmpeg_exe))
     return infos
 
+
+PASSTHROUGH = "passthrough"
+NORMALIZE = "normalize"
+
+
+@dataclass(frozen=True)
+class GroupPlan:
+    mode: str
+    differences: tuple[str, ...]
+
+
+def fps_key(clip: ClipInfo) -> float:
+    """Frame rates are floats; compare them rounded so 29.97 == 29.9700004."""
+    return round(clip.fps, 3)
+
+
+# Every property a `-c copy` concat depends on. Dimensions alone are not enough:
+# two 1080p30 .mp4 clips can still be h264 vs hevc, or 44.1kHz vs 48kHz audio,
+# and stream-copying those produces the same silent corruption.
+_GATE = (
+    ("dimensions", lambda c: c.display_size),
+    ("frame rate", fps_key),
+    ("extension", lambda c: c.extension),
+    ("video codec", lambda c: c.video_codec),
+    ("audio codec", lambda c: c.audio_codec),
+    ("audio sample rate", lambda c: c.audio_sample_rate),
+    ("audio channel layout", lambda c: c.audio_layout),
+)
+
+
+def classify_group(clips: list[ClipInfo]) -> GroupPlan:
+    differences = tuple(
+        label for label, extract in _GATE
+        if len({extract(clip) for clip in clips}) > 1
+    )
+    mode = NORMALIZE if differences else PASSTHROUGH
+    return GroupPlan(mode=mode, differences=differences)
+
+
