@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -162,5 +163,57 @@ def classify_group(clips: list[ClipInfo]) -> GroupPlan:
     )
     mode = NORMALIZE if differences else PASSTHROUGH
     return GroupPlan(mode=mode, differences=differences)
+
+
+PRESETS = (
+    ((3840, 2160), "4K UHD"),
+    ((1920, 1080), "1080p"),
+    ((1280, 720), "HD"),
+    ((1080, 1920), "1080p portrait"),
+)
+
+_DIMENSION_RE = re.compile(r"^\s*(\d+)\s*[xX]\s*(\d+)\s*$")
+
+
+@dataclass(frozen=True)
+class MenuEntry:
+    dimension: tuple[int, int]
+    label: str
+    count: int | None   # clip count for detected entries, None for presets
+
+
+def parse_dimension(text: str) -> tuple[int, int]:
+    match = _DIMENSION_RE.match(text or "")
+    if not match:
+        raise ValueError(f"Expected dimensions as WxH (e.g. 1920x1080), got {text!r}")
+    width, height = int(match.group(1)), int(match.group(2))
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Dimensions must be positive, got {text!r}")
+    return (width, height)
+
+
+def build_target_menu(clips: list[ClipInfo]) -> list[MenuEntry]:
+    """Detected dimensions first (most common wins, ties toward larger area),
+    then presets with any already-detected dimension removed."""
+    counts = Counter(clip.display_size for clip in clips)
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], -(item[0][0] * item[0][1])))
+    menu = [
+        MenuEntry(dimension=dimension, label=f"{dimension[0]}x{dimension[1]}", count=count)
+        for dimension, count in ordered
+    ]
+    detected = set(counts)
+    menu += [
+        MenuEntry(dimension=dimension, label=f"{dimension[0]}x{dimension[1]} ({name})", count=None)
+        for dimension, name in PRESETS
+        if dimension not in detected
+    ]
+    return menu
+
+
+def target_fps(clips: list[ClipInfo]) -> float:
+    """Most common frame rate; ties break toward the higher rate."""
+    counts = Counter(fps_key(clip) for clip in clips)
+    return max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+
 
 
