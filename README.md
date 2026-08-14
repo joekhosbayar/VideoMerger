@@ -14,7 +14,7 @@ Scan a directory for video files and automatically merge clips that were recorde
 
 | Dependency | Version |
 |------------|---------|
-| Python     | 3.10+   |
+| Python     | 3.8+    |
 | imageio-ffmpeg | 0.5.1+ |
 
 The `imageio-ffmpeg` package will automatically provide a localized `ffmpeg` binary for the project.
@@ -61,6 +61,10 @@ python main.py <directory> [options]
 | `-e`, `--extensions`    | *(all common)* | Restrict to specific extensions (e.g. `.mts .mp4`).                                                |
 | `--proximity`           | `3600`       | Max gap in **seconds** between consecutive clips to still group them together. Default is 1 hour.    |
 | `--dry-run`             |              | Show grouping and planned merges without running ffmpeg.                                             |
+| `--target-dimension`    | *(prompt)*   | Target `WxH` for non-uniform groups (e.g. `1920x1080`). Skips prompting.                              |
+| `--encoder`             | `libx264`    | `libx264` or `h264_videotoolbox` (Mac hardware encoding — faster, some quality cost).                |
+| `--crf`                 | `18`         | Quality for `libx264`; lower is better. Ignored by `h264_videotoolbox`.                              |
+| `--bitrate`             | `12M`        | Bitrate for `h264_videotoolbox`, which has no CRF mode. Ignored by `libx264`.                        |
 | `-h`, `--help`          |              | Show full help text.                                                                                 |
 
 ## Examples
@@ -121,6 +125,51 @@ Use `--extensions` to restrict to a subset if needed.
 
 This handles the common scenario where a camera's clock is set to a different timezone and a recording session spans midnight.
 
+## Handling Mixed Dimensions
+
+Before merging, every clip in a group is probed and the group is classified.
+
+**Passthrough** — every clip agrees on display dimensions, frame rate, file
+extension, video codec, and audio codec/sample rate/channel layout. The group is
+stream-copied exactly as before: fast, lossless, source extension preserved.
+
+**Normalize** — anything disagrees. The group is re-encoded through a single
+filter graph that letterboxes each clip into a chosen target dimension and
+normalizes frame rate. Output is always `.mp4`.
+
+### Why non-uniform groups must be re-encoded
+
+A stream copy moves compressed bytes without decoding them. Concatenating that
+way writes **one** H.264 SPS header — taken from the first clip — and appends
+every clip's packets behind it. A decoder set up for 1920×1080 that is then
+handed 1080×1920 packets does not error; it misinterprets them, which is what
+produces garbled output. The only fix is to decode to raw pixels, resize, and
+encode once.
+
+That gate checks codecs and audio parameters too, not just dimensions, because
+those are equally part of what a stream copy assumes.
+
+### Rotation
+
+Portrait clips from phones and camcorders are commonly stored as 1920×1080 with
+a `rotate: 90` tag. Their *coded* size matches a landscape clip exactly, so
+VideoMerger compares **display** dimensions with rotation applied — otherwise
+such a group would look uniform and still merge incorrectly.
+
+### Choosing a target
+
+For each non-uniform group you are offered the dimensions actually detected in
+that group (most common first) plus common presets. After the first choice, you
+can apply the same target to the remaining non-uniform groups.
+
+Clips are **letterboxed**, never cropped: each is scaled down until it fits
+entirely inside the target and centred, with black bars filling the remainder.
+Nothing is lost, but portrait clips in a landscape target get wide black sides.
+
+Re-encoding is much slower than stream copying and incurs some generation loss,
+since already-correct clips get recompressed too. Use
+`--encoder h264_videotoolbox` for hardware-accelerated encoding on a Mac.
+
 ## Output
 
 Merged files are named after their date group (e.g. `2025-06-15.mts`) and placed in the output directory. The output extension matches the first clip in each group.
@@ -128,4 +177,3 @@ Merged files are named after their date group (e.g. `2025-06-15.mts`) and placed
 ## License
 
 MIT
-# VideoMerger
