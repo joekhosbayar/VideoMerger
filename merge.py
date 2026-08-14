@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import tempfile
 from pathlib import Path
 
 SILENT_SOURCE = "anullsrc=channel_layout=stereo:sample_rate=48000"
@@ -103,3 +105,26 @@ def build_passthrough_command(ffmpeg_exe, list_path, output_path):
         "-y",
         str(output_path),
     ]
+
+
+def write_concat_list(clips) -> str:
+    """Write an ffmpeg concat demuxer list. Caller is responsible for deleting it."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as handle:
+        for clip in clips:
+            # The concat demuxer requires single quotes to be escaped.
+            safe = str(Path(clip.path).absolute()).replace("'", "'\\''")
+            handle.write(f"file '{safe}'\n")
+        return handle.name
+
+
+def run_merge(cmd) -> bool:
+    """Run an ffmpeg command, returning True on success. Never raises."""
+    try:
+        subprocess.run(cmd, check=True)
+        return True
+    except subprocess.CalledProcessError as exc:
+        print(f"  ffmpeg failed (exit {exc.returncode}).")
+        return False
+    except OSError as exc:
+        print(f"  ffmpeg failed to start: {exc}")
+        return False
