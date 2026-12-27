@@ -60,7 +60,7 @@ def test_name_time(name, expected):
 def test_joins_days_and_keeps_single_clips(rig):
     rig.add("V_20260314100000.mp4")
     rig.add("V_20260314110000.mp4", freq=600)
-    rig.add("V_20260315100000.mp4")
+    rig.add("V_20260315100000.mp4", freq=800)
     before = snapshot(rig.card)
     assert rig.run() == 0
     assert rig.saved() == ["2026/2026-03-14.mp4", "2026/2026-03-15.mp4"]
@@ -92,7 +92,7 @@ def test_date_already_on_drive_is_held(rig, existing, capsys):
     rig.add("V_20260314100000.mp4")
     assert rig.run() == 1
     assert rig.saved() == [existing]
-    assert "KEEP THE CARD" in capsys.readouterr().out
+    assert "KEEP THE ORIGINALS" in capsys.readouterr().out
     assert rig.run("--add-beside") == 0
     assert old.read_bytes() == b"family"
     assert len(rig.saved()) == 2
@@ -111,7 +111,7 @@ def test_unreadable_clip_keeps_card(rig, capsys):
     (rig.card / "V_20260314110000.mp4").write_bytes(b"broken")
     assert rig.run() == 1
     out = capsys.readouterr().out
-    assert "KEEP THE CARD" in out and "will not open" in out
+    assert "KEEP THE ORIGINALS" in out and "will not open" in out
     assert rig.saved() == ["2026/2026-03-14.mp4"]
 
 
@@ -212,5 +212,39 @@ def test_drive_unplugged_mid_run_stops_plainly(rig, monkeypatch, capsys):
     monkeypatch.setattr(importer, "save_part", unplug)
     assert rig.run() == 1
     out = capsys.readouterr().out
-    assert "The drive was disconnected. KEEP THE CARD." in out
+    assert "The drive was disconnected. KEEP THE ORIGINALS." in out
     assert "room" not in out and not rig.drive.exists()
+
+
+def test_container_time():
+    apple = ("  creation_time   : 2026-05-13T18:00:00.000000Z\n"
+             "  com.apple.quicktime.creationdate: 2026-05-14T02:00:00+0800\n")
+    assert importer.parse_container_time(apple) == (datetime(2026, 5, 14, 2).timestamp(), "camera")
+    stamp, source = importer.parse_container_time("creation_time : 2026-05-13T18:00:00.000000Z")
+    assert source == "video details"
+    assert datetime.utcfromtimestamp(stamp) == datetime(2026, 5, 13, 18)
+    assert importer.parse_container_time("creation_time : 1970-01-01T00:00:00.000000Z") is None
+    assert importer.parse_container_time("nothing") is None
+
+
+def test_nested_folders_and_exact_duplicates(rig, capsys):
+    first = rig.add("V_20260314100000.mp4")
+    second = rig.add("V_20260314110000.mp4", freq=600)
+    (rig.card / "trip/day 1").mkdir(parents=True)
+    (rig.card / "backup").mkdir()
+    shutil.move(str(second), str(rig.card / "trip/day 1/V_20260314110000.mp4"))
+    shutil.copy(first, rig.card / "backup/copy of clip.mp4")
+    before = snapshot(rig.card)
+    assert rig.run() == 0
+    out = capsys.readouterr().out
+    assert "1 exact duplicate" in out and "All 2 clips" in out
+    assert rig.saved() == ["2026/2026-03-14.mp4"]
+    assert snapshot(rig.card) == before
+
+
+def test_same_size_but_different_clips_are_both_kept(tmp_path):
+    clips = []
+    for name in ("a", "b"):
+        (tmp_path / name).write_bytes(name.encode() * 10)
+        clips.append(importer.Clip(tmp_path / name, name, 10, 1.0, "file date"))
+    assert importer.drop_duplicates(clips) == (clips, [])

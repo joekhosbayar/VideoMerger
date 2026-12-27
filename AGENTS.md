@@ -57,6 +57,8 @@ Secondary video streams, telemetry data streams, and subtitle tracks are permane
 
 **Dates:** AVCHD clips carry the recording time in the H.264 `MDPM` SEI message. It is preferred over file times, which copying can change. `core.discover` (birth time) is deliberately not used here.
 
+Container `creation_time` is UTC, so it ranks below the file name: DJI names clips in camera-local time, and footage shot in Asia would otherwise land a day early on a Mac in the US. Apple's `quicktime.creationdate` carries local time and ranks with the camcorder stamp.
+
 **Join check:** `check_join` compares per-packet MD5s of all clips with the joined file. H.264/HEVC parameter-set units are filtered out first, because the MP4 concat path repeats them in-band and would cause false mismatches.
 
 **Ledger:** An entry is written as `pending` before the final rename, so an interruption between rename and record is resolved on the next run by hash. Paths are relative to the archive folder, and a clip counts as saved only if its file is still on the connected drive.

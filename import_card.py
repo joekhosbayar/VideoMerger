@@ -1,6 +1,7 @@
 """Save a camera card to the archive drive, one joined video per day.
 
     python import_card.py                  finds the card, asks, then saves
+    python import_card.py FOLDER           the same for any folder and its subfolders
     python import_card.py --dry-run        only shows what would happen
 """
 from __future__ import annotations
@@ -72,8 +73,8 @@ def show_plan(days, archive):
             names = ", ".join(p.filename for p in day.parts)
             print(f"{len(ready):3}. {pretty(day.date)}: {plural(len(day.clips), 'clip')}, "
                   f"{gigabytes(day.size)} -> {day.date[:4]}/{names}")
-            if any(c.date_source == "file date" for c in day.clips):
-                print("       Date taken from the file, not the camera. Please check it.")
+            if any(c.date_source in ("file date", "video details") for c in day.clips):
+                print("       The camera left no local date, so this one may be off. Please check it.")
             if len(day.parts) > 1:
                 print("       Different formats that day, so they stay as separate videos.")
         elif day.held:
@@ -129,24 +130,25 @@ class Progress:
         print(f"{chr(13) if self.live else ''}  {self.label}: {text}{chr(27) + '[K' if self.live else ''}")
 
 
-def summary(card, archive, ledger):
+def summary(card, archive, ledger, is_card=True):
     """Say plainly whether everything on the card is on the drive."""
     saved = ledger.saved_clips(archive)
     left = [c for c in card.clips if c.key not in saved]
     print()
+    keep, place = ("KEEP THE CARD", "card") if is_card else ("KEEP THE ORIGINALS", "folder")
     if left:
-        print(f"KEEP THE CARD. {plural(len(left), 'clip')} on it not saved yet:")
+        print(f"{keep}. {plural(len(left), 'clip')} not saved yet:")
         for clip in left[:20]:
             print(f"  {clip.rel} ({clip.logical_date}, {clip.problem or 'not saved'})")
         if len(left) > 20:
             print(f"  and {len(left) - 20} more")
     else:
-        print(f"Done. All {plural(len(card.clips), 'clip')} on the card are on the drive and checked.")
+        print(f"Done. All {plural(len(card.clips), 'clip')} in the {place} are on the drive and checked.")
     if card.others:
-        print(f"The card also has {plural(len(card.others), 'photo or other file')} "
-              "that this does not copy. Save those before erasing the card.")
+        print(f"The {place} also has {plural(len(card.others), 'photo or other file')} "
+              "that this does not copy. Save those before erasing anything.")
     if not left:
-        print("The drive is now the only other copy. Keep the card until the videos are on YouTube too.")
+        print("The drive is now the only other copy. Keep the originals until the videos are on YouTube too.")
     return not left
 
 
@@ -161,7 +163,7 @@ def run(args):
     if not source.is_dir():
         raise ImportProblem(f"That folder is not there: {source}")
     if importer._inside(source, archive) or importer._inside(archive, source):
-        raise ImportProblem("The card and the drive folder overlap. Nothing was copied.")
+        raise ImportProblem("The source and the drive folder overlap. Nothing was copied.")
 
     lock = None
     if not args.dry_run:
@@ -177,7 +179,7 @@ def run(args):
     if not args.dry_run:
         ledger.settle(archive)
 
-    print(f"Card:  {source}\nDrive: {archive}")
+    print(f"From:  {source}\nDrive: {archive}")
 
     def reading(index, total):
         if sys.stdout.isatty():
@@ -185,10 +187,14 @@ def run(args):
 
     card = importer.read_card(source, ffmpeg_exe, reading)
     if not card.clips:
-        print("No videos on this card.")
+        print("No videos found there.")
         return 0
     days = importer.make_plan(card, archive, ledger, args.add_beside)
     ready = show_plan(days, archive)
+    if card.duplicates:
+        print(f"\n{plural(len(card.duplicates), 'exact duplicate')} will be used only once:")
+        for extra, kept in card.duplicates[:10]:
+            print(f"  {extra.rel} is the same video as {kept.rel}")
     if any(day.held for day in days):
         print("\nIf those are different videos, run again with --add-beside to keep both.")
     if args.dry_run:
@@ -215,10 +221,10 @@ def run(args):
                 except (ImportProblem, OSError):
                     progress.end("NOT SAVED")
                     raise ImportProblem(
-                        "The drive was disconnected. KEEP THE CARD.\n"
+                        "The drive was disconnected. KEEP THE ORIGINALS.\n"
                         "Reconnect the drive and run the same command to continue.")
                 progress.end(f"NOT SAVED. {exc}")
-    complete = summary(card, archive, ledger)
+    complete = summary(card, archive, ledger, is_card=not args.card)
     return 0 if complete and not failed else 1
 
 
@@ -230,7 +236,7 @@ def main(argv=None):
         print(f"\n{exc}")
         return 1
     except KeyboardInterrupt:
-        print("\nStopped. The card is unchanged. Run the same command to continue.")
+        print("\nStopped. The original clips are unchanged. Run the same command to continue.")
         return 130
 
 

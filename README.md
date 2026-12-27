@@ -59,10 +59,11 @@ It starts a private server on `127.0.0.1` and opens the app in your browser. Fro
 
 Settings (folders, encoder, quality, grouping gap, file types) are remembered in `~/.videomerger.json`. The server only accepts requests from this machine with a per-launch token. Options: `--port 8765`, `--no-browser`.
 
-## Save a camera card to the drive
+## Save a camera card or folder to the drive
 
 ```bash
 python import_card.py             # find the card, show the days, ask, save
+python import_card.py FOLDER      # any folder, including everything inside its subfolders
 python import_card.py --dry-run   # show the days only
 ```
 
@@ -72,9 +73,10 @@ Each day on the card becomes one video at `<drive>/<year>/YYYY-MM-DD.<ext>`. Cli
 - Nothing on the drive is replaced. If the drive already has a date, that day is left out; `--add-beside` saves it as `_02`.
 - Clips in different formats on one day stay as separate files, because joining them would mean re-encoding.
 - Photos are not copied, only counted.
-- Dates come from the camcorder's own recording stamp, then the file name, then the file date.
+- Exact duplicates in different subfolders are used once.
+- Dates come from the camera's own local recording stamp, then the file name, then the UTC stamp inside the video, then the file date. File names win over UTC so videos taken abroad keep their local date.
 
-`import_card.py FOLDER` uses a folder instead of a card. `--drive` changes the archive folder. The record of saved clips is `~/.videomerger-import/saved.json`.
+`--drive` changes the archive folder. The record of saved clips is `~/.videomerger-import/saved.json`.
 
 ## Command line
 

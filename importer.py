@@ -85,6 +85,42 @@ def name_time(name: str):
         return None
 
 
+_APPLE_DATE_RE = re.compile(
+    r"com\.apple\.quicktime\.creationdate\s*:\s*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)")
+_CREATION_RE = re.compile(r"creation_time\s*:\s*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)")
+
+
+def parse_container_time(report: str):
+    """(timestamp, source) from the date a phone or camera wrote inside the file.
+
+    Apple's tag is the local time where the video was taken, so its date holds
+    wherever this Mac is. creation_time is UTC and only says the local date if
+    the video was taken in this Mac's time zone.
+    """
+    match = _APPLE_DATE_RE.search(report)
+    zone, source = "", "camera"
+    if not match:
+        match = _CREATION_RE.search(report)
+        zone, source = "+0000", "video details"
+    if not match:
+        return None
+    try:
+        when = datetime.strptime(match.group(1) + zone, "%Y-%m-%dT%H:%M:%S" + ("%z" if zone else ""))
+        # Unset camera clocks show up as 1904 or 1970.
+        return (when.timestamp(), source) if when.year >= 2000 else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def container_time(path, ffmpeg_exe):
+    try:
+        done = subprocess.run([ffmpeg_exe, "-i", str(Path(path).absolute())], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, errors="replace")
+    except OSError:
+        return None
+    return parse_container_time(done.stderr)
+
+
 def recorded_time(path, ffmpeg_exe):
     """(timestamp, where it came from), most trustworthy source first."""
     path = Path(path)
@@ -92,9 +128,15 @@ def recorded_time(path, ffmpeg_exe):
         found = embedded_time(path, ffmpeg_exe)
         if found:
             return found, "camera"
+    inside = container_time(path, ffmpeg_exe)
+    if inside and inside[1] == "camera":
+        return inside
+    # Cameras name files in local time, so this beats a UTC stamp for travel videos.
     found = name_time(path.name)
     if found:
         return found, "file name"
+    if inside:
+        return inside
     stat = path.stat()
     # A copy can move either stamp later, never earlier.
     return min(core.get_creation_time(path), stat.st_mtime), "file date"
@@ -123,6 +165,7 @@ class Card:
     root: Path
     clips: list
     others: list  # photos and anything else that is not saved by this tool
+    duplicates: list = field(default_factory=list)  # (extra copy, clip it repeats)
 
 
 def find_cards(volumes="/Volumes", exclude=None) -> list:
@@ -159,6 +202,30 @@ _CAMERA_FILES = {".bdm", ".cpi", ".mpl", ".tdt", ".tid", ".cont", ".thm", ".int"
                  ".ctg", ".xml", ".bin", ".dat", ".ind", ".bup", ".bnp", ".inp", ".lrf"}
 
 
+_DATE_TRUST = {"camera": 0, "file name": 1, "video details": 2, "file date": 3}
+
+
+def drop_duplicates(clips):
+    """(unique clips, [(extra, kept)]). Only byte-for-byte copies are dropped."""
+    by_size = {}
+    for clip in clips:
+        by_size.setdefault(clip.size, []).append(clip)
+    keep, extra = [], []
+    for same_size in by_size.values():
+        by_hash = {}
+        for clip in same_size:
+            try:
+                digest = file_hash(clip.path) if len(same_size) > 1 else ""
+            except OSError as exc:
+                raise ImportProblem(f"{clip.rel} could not be read: {exc}")
+            by_hash.setdefault(digest, []).append(clip)
+        for copies in by_hash.values():
+            copies.sort(key=lambda c: (_DATE_TRUST[c.date_source], c.time, c.rel))
+            keep.append(copies[0])
+            extra.extend((clip, copies[0]) for clip in copies[1:])
+    return keep, extra
+
+
 def read_card(root, ffmpeg_exe, on_progress=None) -> Card:
     root = Path(root)
     walk_errors = []
@@ -175,7 +242,7 @@ def read_card(root, ffmpeg_exe, on_progress=None) -> Card:
             elif ext not in _CAMERA_FILES:
                 others.append(path)
     if walk_errors:
-        raise ImportProblem(f"Part of the card could not be read: {walk_errors[0]}")
+        raise ImportProblem(f"Part of the source could not be read: {walk_errors[0]}")
 
     result = []
     for index, path in enumerate(sorted(clips), 1):
@@ -185,7 +252,7 @@ def read_card(root, ffmpeg_exe, on_progress=None) -> Card:
             when, source = recorded_time(path, ffmpeg_exe)
             clip = Clip(path, str(path.relative_to(root)), path.stat().st_size, when, source)
         except OSError as exc:
-            raise ImportProblem(f"The card stopped responding at {path.name}: {exc}")
+            raise ImportProblem(f"The source stopped responding at {path.name}: {exc}")
         try:
             clip.info = probe.probe_clip(path, ffmpeg_exe)
         except probe.ProbeError:
@@ -194,9 +261,10 @@ def read_card(root, ffmpeg_exe, on_progress=None) -> Card:
         if year < 2000 or when > datetime.now().timestamp() + 86400:
             clip.problem = clip.problem or "has an impossible date (check the camera clock)"
         result.append(clip)
+    result, duplicates = drop_duplicates(result)
     result.sort(key=lambda c: (c.time, c.rel))
     core.assign_logical_dates(result)
-    return Card(root, result, others)
+    return Card(root, result, others, duplicates)
 
 
 # --------------------------------------------------------------------- ledger
@@ -485,7 +553,7 @@ def save_part(part, card, archive, ledger, staging, ffmpeg_exe, on_step=None, on
     _need_space(work, max(0, size * (2 if joining else 1) - present), "this Mac")
     _need_space(archive, size, "the drive")
 
-    step("copying from the card")
+    step("copying to this Mac")
     staged = _stage(part.clips, work, count)
 
     if joining:
@@ -539,7 +607,7 @@ def save_part(part, card, archive, ledger, staging, ffmpeg_exe, on_step=None, on
     # The finished file, by its final name, as the drive now returns it.
     if not _matches(target, entry["size"], sha):
         raise ImportProblem(f"{target.name} did not read back correctly from the drive. "
-                            "Keep the card.")
+                            "Keep the original clips.")
     entry.pop("pending")
     entry["saved_at"] = datetime.now().isoformat(timespec="seconds")
     ledger.write()
