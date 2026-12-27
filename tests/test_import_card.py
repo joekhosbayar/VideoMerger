@@ -199,3 +199,18 @@ def test_finds_card_but_not_the_drive(tmp_path):
     (tmp_path / "Passport/DCIM").mkdir(parents=True)
     (tmp_path / "Other").mkdir()
     assert importer.find_cards(tmp_path, exclude=tmp_path / "Passport/DCIM") == [tmp_path / "CAM"]
+
+
+def test_drive_unplugged_mid_run_stops_plainly(rig, monkeypatch, capsys):
+    rig.add("V_20260314100000.mp4")
+    rig.add("V_20260316100000.mp4")
+
+    def unplug(*args, **kwargs):
+        shutil.rmtree(rig.drive)
+        raise OSError(6, "Device not configured")
+
+    monkeypatch.setattr(importer, "save_part", unplug)
+    assert rig.run() == 1
+    out = capsys.readouterr().out
+    assert "The drive was disconnected. KEEP THE CARD." in out
+    assert "room" not in out and not rig.drive.exists()

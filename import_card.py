@@ -210,6 +210,13 @@ def run(args):
                 progress.end("saved and checked")
             except (ImportProblem, OSError) as exc:
                 failed = True
+                try:
+                    importer.check_archive(archive)
+                except (ImportProblem, OSError):
+                    progress.end("NOT SAVED")
+                    raise ImportProblem(
+                        "The drive was disconnected. KEEP THE CARD.\n"
+                        "Reconnect the drive and run the same command to continue.")
                 progress.end(f"NOT SAVED. {exc}")
     complete = summary(card, archive, ledger)
     return 0 if complete and not failed else 1
