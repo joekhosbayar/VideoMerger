@@ -50,3 +50,15 @@ Secondary video streams, telemetry data streams, and subtitle tracks are permane
 **Security:** Every API call needs the per-launch token injected into `index.html` (header, or `?token=` for thumbnail `<img>` URLs), and the `Host` header must be `127.0.0.1`/`localhost` (blocks DNS rebinding). `/api/reveal` only opens files this session produced.
 
 **State model:** A single `Session` object guarded by an `RLock` with phases `idle → scanning → ready → running → finished`. The frontend polls `/api/state` (400 ms while busy, 2.5 s otherwise) and only rebuilds the DOM when the plan structure changes; progress bars update in place.
+
+## 5. Card Import (`import_card.py` + `importer.py`)
+
+**Decision:** Archiving is a separate command from `main.py`, because its rules are stricter: never re-encode, never overwrite, never write to the card, and never call a clip saved until it has been read back from the drive.
+
+**Dates:** AVCHD clips carry the recording time in the H.264 `MDPM` SEI message. It is preferred over file times, which copying can change. `core.discover` (birth time) is deliberately not used here.
+
+**Join check:** `check_join` compares per-packet MD5s of all clips with the joined file. H.264/HEVC parameter-set units are filtered out first, because the MP4 concat path repeats them in-band and would cause false mismatches.
+
+**Ledger:** An entry is written as `pending` before the final rename, so an interruption between rename and record is resolved on the next run by hash. Paths are relative to the archive folder, and a clip counts as saved only if its file is still on the connected drive.
+
+**Tradeoff:** As with `main.py`, joined DJI files keep the main video and audio but drop telemetry and thumbnails. Single-clip days are exact copies.
