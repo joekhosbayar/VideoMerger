@@ -109,7 +109,7 @@ def probe_clip(path: Path, ffmpeg_exe: str) -> ClipInfo:
     try:
         completed = subprocess.run(
             [ffmpeg_exe, "-i", str(Path(path).absolute())],
-            capture_output=True, text=True,
+            capture_output=True, text=True, stdin=subprocess.DEVNULL
         )
     except OSError as exc:
         raise ProbeError(f"Could not run ffmpeg on {path}: {exc}") from exc

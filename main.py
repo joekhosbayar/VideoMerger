@@ -193,12 +193,23 @@ def main():
     probed = {}
     failed_groups = set()
     for group_index, group in enumerate(groups_to_merge):
-        try:
-            probed[group_index] = probe.probe_clips(
-                [clip["path"] for clip in group], ffmpeg_exe, on_progress=show_progress)
-        except probe.ProbeError as exc:
+        valid_clips = []
+        valid_infos = []
+        for index, clip in enumerate(group, 1):
+            show_progress(index, len(group), clip["path"])
+            try:
+                info = probe.probe_clip(clip["path"], ffmpeg_exe)
+                valid_clips.append(clip)
+                valid_infos.append(info)
+            except probe.ProbeError as exc:
+                print(f"\nWarning: Skipping corrupted/invalid clip {clip['path'].name}: {exc}")
+        
+        if len(valid_clips) > 1:
+            groups_to_merge[group_index] = valid_clips
+            probed[group_index] = valid_infos
+        else:
             failed_groups.add(group_index)
-            print(f"\nSkipping group {group[0]['logical_date']}: {exc}")
+            print(f"\nSkipping group {group[0]['logical_date']}: Not enough valid clips left.")
     print()
 
     # --- Classify and resolve targets ---
@@ -263,20 +274,20 @@ def main():
             continue
 
         if normalizing:
-            list_path = None
-            cmd = merge_mod.build_normalize_command(
+            print(f"Merging into {output_path} (two-pass normalize)...")
+            if merge_mod.run_normalize_merge(
                 ffmpeg_exe, clips, target, fps, output_path,
-                encoder=args.encoder, crf=args.crf, bitrate=args.bitrate)
+                encoder=args.encoder, crf=args.crf, bitrate=args.bitrate
+            ):
+                print("Merge complete.")
         else:
             list_path = merge_mod.write_concat_list(clips)
             cmd = merge_mod.build_passthrough_command(ffmpeg_exe, list_path, output_path)
-
-        try:
-            print(f"Merging into {output_path}...")
-            if merge_mod.run_merge(cmd):
-                print("Merge complete.")
-        finally:
-            if list_path:
+            try:
+                print(f"Merging into {output_path}...")
+                if merge_mod.run_merge(cmd):
+                    print("Merge complete.")
+            finally:
                 os.remove(list_path)
 
 
