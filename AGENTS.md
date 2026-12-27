@@ -76,3 +76,15 @@ Container `creation_time` is UTC, so it ranks below the file name: DJI names cli
 **Default changed:** mixed days now give one lossless file per format. Re-encoding into one video is opt-in (`--combine-mixed`, or the checkbox in the UI). A lone clip of a mixed day is copied exactly, because people delete the originals afterwards.
 
 **Tradeoff:** the frame check reads the clips and the result again, which adds time to each merge. Frame comparison is limited to MP4/MOV/M4V/MTS/M2TS; a moment already damaged in the original clip does not fail the playback check.
+
+## 7. Native Mac App (`mac/` + `engine.py`)
+
+**The Decision:**
+The SwiftUI app holds no merging rules. It runs `engine.py` as a child process and exchanges one JSON object per line. Everything about dates, duplicates, checks, and the saved-clip record stays in `importer.py`, shared with the CLI.
+
+**Things to keep:**
+- The app sends every choice with every request. The engine only remembers the scanned folder.
+- Closing stdin cancels and exits, so a crashed app never leaves an import running. `importer.work_lock` stops the app and CLI from importing at once.
+- The bundle carries precompiled bytecode and runs with `PYTHONDONTWRITEBYTECODE=1`. Writing into the bundle breaks its signature.
+- New files imported by `engine.py` must be added to the `cp` line in `mac/scripts/build-app.sh`.
+- ffmpeg 6+ dropped the writable `rotate` tag. Tests use `-display_rotation` when it exists.
