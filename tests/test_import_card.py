@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -248,3 +249,40 @@ def test_same_size_but_different_clips_are_both_kept(tmp_path):
         (tmp_path / name).write_bytes(name.encode() * 10)
         clips.append(importer.Clip(tmp_path / name, name, 10, 1.0, "file date"))
     assert importer.drop_duplicates(clips) == (clips, [])
+
+
+@pytest.fixture
+def two_depths(rig, ffmpeg_exe):
+    """The same size and codec, but 8-bit and 10-bit, as DJI cameras mix them."""
+    rig.add("V_20260314100000.mp4")
+    clip = rig.add("V_20260314110000.mp4", freq=600)
+    ten = clip.with_name("ten.mp4")
+    subprocess.run([ffmpeg_exe, "-v", "error", "-i", str(clip), "-c:a", "copy", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p10le", "-g", "5", str(ten)], check=True)
+    ten.replace(clip)
+    return rig
+
+
+def test_different_bit_depths_are_not_joined(two_depths):
+    assert two_depths.run() == 0
+    assert two_depths.saved() == ["2026/2026-03-14.mp4", "2026/2026-03-14_02.mp4"]
+
+
+def test_unplayable_join_is_rejected(rig, monkeypatch, capsys):
+    rig.add("V_20260314100000.mp4")
+    rig.add("V_20260314110000.mp4", freq=600)
+    real = importer.merge.run_passthrough_merge
+
+    def damaged(exe, clips, out, **kwargs):
+        done = real(exe, clips, out, **kwargs)
+        data = bytearray(Path(out).read_bytes())
+        start, end = data.index(b"mdat") + 100, data.index(b"moov") - 100
+        data[start:end] = b"\xff" * (end - start)
+        Path(out).write_bytes(data)
+        return done
+
+    monkeypatch.setattr(importer.merge, "run_passthrough_merge", damaged)
+    monkeypatch.setattr(importer, "check_join", lambda *a: None)
+    assert rig.run() == 1
+    assert "does not play correctly" in capsys.readouterr().out
+    assert rig.saved() == []

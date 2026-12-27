@@ -61,6 +61,8 @@ Container `creation_time` is UTC, so it ranks below the file name: DJI names cli
 
 **Join check:** `check_join` compares per-packet MD5s of all clips with the joined file. H.264/HEVC parameter-set units are filtered out first, because the MP4 concat path repeats them in-band and would cause false mismatches.
 
+**Decoder setup:** Matching codec, size, and frame rate is not enough to join MP4s. The Osmo Pocket 3 switches between 10-bit and 8-bit HEVC, and a joined MP4 carries only the first clip's parameter sets, so every later clip fails to decode while its packets still pass `check_join`. Clips are therefore grouped by a hash of their parameter sets, and `check_playback` decodes a moment of each clip in the joined file. `main.py` and `app.py` do not have this protection yet.
+
 **Ledger:** An entry is written as `pending` before the final rename, so an interruption between rename and record is resolved on the next run by hash. Paths are relative to the archive folder, and a clip counts as saved only if its file is still on the connected drive.
 
 **Tradeoff:** As with `main.py`, joined DJI files keep the main video and audio but drop telemetry and thumbnails. Single-clip days are exact copies.
