@@ -9,24 +9,10 @@ from datetime import datetime
 import imageio_ffmpeg
 import probe
 import merge as merge_mod
+import core
 
-DEFAULT_EXTENSIONS = [
-    ".mp4", ".mov", ".avi", ".mkv", ".wmv", ".flv", ".webm",
-    ".mts", ".m2ts", ".ts", ".mxf", ".vob",
-    ".mpg", ".mpeg", ".3gp", ".3g2", ".m4v", ".f4v"
-]
-
-
-def get_creation_time(path):
-    """
-    Get file creation time. Falls back to modification time on systems 
-    where birth time is unavailable.
-    """
-    stat = os.stat(path)
-    try:
-        return stat.st_birthtime
-    except AttributeError:
-        return stat.st_mtime
+DEFAULT_EXTENSIONS = core.DEFAULT_EXTENSIONS
+get_creation_time = core.get_creation_time
 
 
 def _dimension_arg(text):
@@ -70,48 +56,15 @@ def main():
         print(f"Error: Directory {target_dir} does not exist or is not a directory.")
         sys.exit(1)
 
-    # Normalize extensions to lowercase and ensure they start with a dot
-    extensions = [ext.lower() if ext.startswith('.') else f".{ext.lower()}" for ext in args.extensions]
-
-    # 1. File Discovery
-    video_files = []
-    for root, _, files in os.walk(target_dir):
-        for f in files:
-            path = Path(root) / f
-            if path.suffix.lower() in extensions:
-                video_files.append({
-                    "path": path,
-                    "time": get_creation_time(path)
-                })
-
-    if not video_files:
+    # 1. File discovery (chronological), skipping our own output directory
+    sources = core.discover(target_dir, args.extensions, output_dir=args.output)
+    if not sources:
         print("No video files found.")
         return
-
-    # 2. Sort chronologically
-    video_files.sort(key=lambda x: x["time"])
-
-    # --- Assign Logical Dates (Proximity over Midnight) ---
-    if video_files:
-        prev_time = video_files[0]["time"]
-        current_logical_date = datetime.fromtimestamp(prev_time).strftime("%Y-%m-%d")
-        video_files[0]["logical_date"] = current_logical_date
-
-        for f in video_files[1:]:
-            actual_date = datetime.fromtimestamp(f["time"]).strftime("%Y-%m-%d")
-
-            if actual_date != current_logical_date:
-                # Spanning two calendar dates: check proximity
-                if f["time"] - prev_time <= args.proximity:
-                    f["logical_date"] = current_logical_date
-                else:
-                    current_logical_date = actual_date
-                    f["logical_date"] = current_logical_date
-            else:
-                # Same calendar date: ignore proximity
-                f["logical_date"] = current_logical_date
-
-            prev_time = f["time"]
+    core.assign_logical_dates(sources, args.proximity)
+    video_files = [
+        {"path": f.path, "time": f.time, "logical_date": f.logical_date} for f in sources
+    ]
 
     # --- Date Selection ---
     distinct_dates = []
@@ -150,23 +103,13 @@ def main():
             print("Invalid input. Please enter numbers separated by commas. Exiting.")
             sys.exit(1)
 
-    # 3. Date Grouping Logic
+    # 3. Date grouping (video_files is already chronological)
     groups = []
-    current_group = [video_files[0]]
-
-    for i in range(1, len(video_files)):
-        prev_file = video_files[i-1]
-        curr_file = video_files[i]
-
-        if curr_file["logical_date"] == prev_file["logical_date"]:
-            current_group.append(curr_file)
+    for f in video_files:
+        if groups and groups[-1][-1]["logical_date"] == f["logical_date"]:
+            groups[-1].append(f)
         else:
-            groups.append(current_group)
-            current_group = [curr_file]
-
-    # Don't forget the last group
-    if current_group:
-        groups.append(current_group)
+            groups.append([f])
 
     # Filter out groups with only 1 clip
     groups_to_merge = [g for g in groups if len(g) > 1]
@@ -281,14 +224,9 @@ def main():
             ):
                 print("Merge complete.")
         else:
-            list_path = merge_mod.write_concat_list(clips)
-            cmd = merge_mod.build_passthrough_command(ffmpeg_exe, list_path, output_path)
-            try:
-                print(f"Merging into {output_path}...")
-                if merge_mod.run_merge(cmd):
-                    print("Merge complete.")
-            finally:
-                os.remove(list_path)
+            print(f"Merging into {output_path}...")
+            if merge_mod.run_passthrough_merge(ffmpeg_exe, clips, output_path):
+                print("Merge complete.")
 
 
 if __name__ == "__main__":

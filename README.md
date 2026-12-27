@@ -7,6 +7,7 @@ Scan a directory for video files and automatically merge clips that were recorde
 - **Auto-discovery** — Scans all video files in a target directory (no more hardcoded file ranges).
 - **Proximity-aware date grouping** — Clips within 1 hour of each other are treated as the same session, even if they fall on different calendar dates (e.g. around midnight in different timezones).
 - **Broad format support** — Works with `.mp4`, `.mov`, `.avi`, `.mkv`, `.mts`, `.m2ts`, and many more out of the box.
+- **Desktop UI** — Visual review of every session with thumbnails, per-clip control, and live progress.
 - **CLI interface** — Configure everything from the command line.
 - **Dry-run mode** — Preview what will be merged before committing.
 
@@ -41,7 +42,26 @@ pip install -r requirements.txt
 chmod +x main.py
 ```
 
-## Usage
+## Desktop UI
+
+The easiest way to use VideoMerger is the built-in interface:
+
+```bash
+python app.py            # or double-click VideoMerger.command in Finder
+```
+
+It starts a private server on `127.0.0.1` and opens the app in your browser. From there:
+
+1. **Choose a folder** with the folder button (native macOS chooser) or paste a path. Recent folders are one click away.
+2. **Review the plan.** Each recording session becomes a card showing its clips, duration, size, output filename, and whether it will be a **Lossless join** (stream copy) or a **Re-encode**. Expand a card to see a thumbnail of every clip; values that differ from the rest are highlighted.
+3. **Adjust.** Untick sessions you don't want, click clips to leave them out (dropping the odd portrait clip often turns a re-encode into a lossless join), and choose the output size for re-encoded sessions.
+4. **Merge.** Live per-session progress and an overall ETA. Cancel at any time; partial files and temp files are cleaned up and existing outputs are left untouched. Your Mac is kept awake while merging.
+
+Settings (folders, encoder, quality, grouping gap, file types) are remembered in `~/.videomerger.json`. The server only accepts requests from this machine with a per-launch token. Options: `--port 8765`, `--no-browser`.
+
+## Command line
+
+### Usage
 
 ```
 python main.py <directory> [options]

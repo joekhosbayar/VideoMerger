@@ -36,3 +36,17 @@ Switched the stream mapping to specifically target the *first* (primary) streams
 
 **The Tradeoff:**
 Secondary video streams, telemetry data streams, and subtitle tracks are permanently stripped from the final merged video. Since the primary goal of the application is standard video merging, losing camera telemetry and thumbnails is an acceptable tradeoff for robust output generation.
+
+## 4. UI Architecture (`app.py` + `ui/`)
+
+**Decision:** The UI is a local web app served by a standard-library `ThreadingHTTPServer` bound to `127.0.0.1`, with a vanilla HTML/CSS/JS frontend in `ui/` (no build step, no CDN, no new dependencies). Native bits (folder chooser, Show in Finder, keep-awake) shell out to `osascript`, `open`, and `caffeinate`.
+
+**Why:** It keeps the project runnable from the existing Python 3.8 `env` with only `imageio-ffmpeg`, avoids Tk/Qt packaging pain on macOS, and still gets a native folder dialog.
+
+**Shared logic:** Discovery, date grouping, and output naming live in `core.py` and are used by both `main.py` (CLI) and `app.py`, so the two interfaces cannot drift. `merge.py` runners accept optional `on_progress`, `cancel` (threading.Event), and `log` hooks; the CLI passes none and behaves as before.
+
+**Progress & cancellation:** `run_merge` uses `Popen` with `-progress pipe:1`, drains stderr on a thread (avoids pipe deadlock), and kills ffmpeg when `cancel` is set, raising `MergeCancelled`. Any output a failed/cancelled command was writing is deleted. Re-encode temp dirs are created as hidden `.videomerger-*` folders inside the output directory and removed automatically. `stdin=subprocess.DEVNULL` is preserved everywhere (see section 2).
+
+**Security:** Every API call needs the per-launch token injected into `index.html` (header, or `?token=` for thumbnail `<img>` URLs), and the `Host` header must be `127.0.0.1`/`localhost` (blocks DNS rebinding). `/api/reveal` only opens files this session produced.
+
+**State model:** A single `Session` object guarded by an `RLock` with phases `idle → scanning → ready → running → finished`. The frontend polls `/api/state` (400 ms while busy, 2.5 s otherwise) and only rebuilds the DOM when the plan structure changes; progress bars update in place.
