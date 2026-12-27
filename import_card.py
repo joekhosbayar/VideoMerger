@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import os
 import subprocess
 import sys
@@ -165,15 +164,13 @@ def run(args):
     if importer._inside(source, archive) or importer._inside(archive, source):
         raise ImportProblem("The source and the drive folder overlap. Nothing was copied.")
 
-    lock = None
-    if not args.dry_run:
-        work.mkdir(parents=True, exist_ok=True)
-        lock = open(work / "lock", "w")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise ImportProblem("An import is already running.")
+    if args.dry_run:
+        return import_from(args, source, archive, work)
+    with importer.work_lock(work):
+        return import_from(args, source, archive, work)
 
+
+def import_from(args, source, archive, work):
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     ledger = importer.Ledger(work / "saved.json")
     if not args.dry_run:

@@ -26,6 +26,7 @@ class ClipInfo:
     audio_layout: str | None
     extension: str
     decoder: str = ""  # fingerprint of the decoder setup, see decoder_setup()
+    bit_depth: int = 8
 
 
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
@@ -35,6 +36,7 @@ _CODEC_RE = re.compile(r"^([A-Za-z0-9_]+)")
 # Requires a ", " delimiter before the dimensions so the hexadecimal fourcc in
 # "(avc1 / 0x31637661)" cannot be misread as 0 x 31637661.
 _SIZE_RE = re.compile(r",\s(\d{2,5})x(\d{2,5})(?=[\s,\[]|$)")
+_DEPTH_RE = re.compile(r"\b(?:yuv|gbr|gray)\w*?p?(9|10|12|14|16)(?:le|be)\b")
 _FPS_RE = re.compile(r",\s*([\d.]+)\s*fps\b")
 _ROTATE_RE = re.compile(r"^\s*rotate\s*:\s*(-?\d+)\s*$", re.MULTILINE)
 _DISPLAYMATRIX_RE = re.compile(r"displaymatrix:\s*rotation of\s*(-?[\d.]+)\s*degrees")
@@ -61,6 +63,7 @@ def parse_ffmpeg_stderr(stderr: str, path: Path) -> ClipInfo:
     codec_match = _CODEC_RE.match(video_line)
     size_match = _SIZE_RE.search(video_line)
     fps_match = _FPS_RE.search(video_line)
+    depth_match = _DEPTH_RE.search(video_line)
     if not (codec_match and size_match and fps_match):
         raise ProbeError(f"Could not parse video stream of {path}: {video_line!r}")
 
@@ -99,6 +102,7 @@ def parse_ffmpeg_stderr(stderr: str, path: Path) -> ClipInfo:
         audio_sample_rate=audio_sample_rate,
         audio_layout=audio_layout,
         extension=path.suffix.lower(),
+        bit_depth=int(depth_match.group(1)) if depth_match else 8,
     )
 
 
