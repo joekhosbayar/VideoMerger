@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 import core
+import joins
 import merge
 import probe
 
@@ -154,7 +155,6 @@ class Clip:
     logical_date: str = ""
     info: object = None
     problem: str = ""
-    decoder: str = ""  # fingerprint of the decoder setup, see decoder_setup()
 
     @property
     def key(self) -> str:
@@ -204,30 +204,6 @@ _CAMERA_FILES = {".bdm", ".cpi", ".mpl", ".tdt", ".tid", ".cont", ".thm", ".int"
 
 
 _DATE_TRUST = {"camera": 0, "file name": 1, "video details": 2, "file date": 3}
-
-
-# These containers keep one decoder setup for the whole video. Transport streams
-# (.mts) repeat it as they go, so they can change setup between clips.
-_ONE_SETUP = {".mp4", ".mov", ".m4v", ".3gp", ".3g2", ".mkv", ".f4v"}
-_SETUP_UNITS = {"h264": ("h264_mp4toannexb", "7|8"), "hevc": ("hevc_mp4toannexb", "32|33|34")}
-
-
-def decoder_setup(path, info, ffmpeg_exe) -> str:
-    """Fingerprint of what a player needs to decode this clip (bit depth and so on).
-
-    Clips with different setups can be joined without an error, but everything
-    after the first change is unplayable.
-    """
-    units = _SETUP_UNITS.get(info.video_codec)
-    if not units or Path(path).suffix.lower() not in _ONE_SETUP:
-        return ""
-    cmd = [ffmpeg_exe, "-v", "error", "-i", str(path), "-map", "0:v:0", "-c", "copy", "-frames:v", "1",
-           "-bsf:v", f"{units[0]},filter_units=pass_types={units[1]}", "-f", info.video_codec, "-"]
-    done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
-    if done.returncode != 0 or not done.stdout:
-        # Unknown setup: never join it with anything else.
-        return f"unknown {path}"
-    return hashlib.sha256(done.stdout).hexdigest()
 
 
 def drop_duplicates(clips):
@@ -280,7 +256,6 @@ def read_card(root, ffmpeg_exe, on_progress=None) -> Card:
             raise ImportProblem(f"The source stopped responding at {path.name}: {exc}")
         try:
             clip.info = probe.probe_clip(path, ffmpeg_exe)
-            clip.decoder = decoder_setup(path, clip.info, ffmpeg_exe)
         except probe.ProbeError:
             clip.problem = "will not open as a video"
         year = datetime.fromtimestamp(when).year
@@ -402,17 +377,6 @@ def archive_index(archive, years) -> dict:
     return index
 
 
-def split_uniform(clips) -> list:
-    """Clips that share a format, in time order, so each set joins losslessly."""
-    sets = {}
-    for clip in clips:
-        info = clip.info
-        key = (info.coded_size, info.rotate, probe.fps_key(info), info.extension, info.video_codec,
-               info.audio_codec, info.audio_sample_rate, info.audio_layout, clip.decoder)
-        sets.setdefault(key, []).append(clip)
-    return list(sets.values())
-
-
 def make_plan(card, archive, ledger, add_beside=False) -> list:
     archive = Path(archive)
     saved = ledger.saved_clips(archive)
@@ -440,7 +404,7 @@ def make_plan(card, archive, ledger, add_beside=False) -> list:
         # next to 2026-03-14.mts, where it would look like the same video.
         taken = {p.stem.lower() for p in folder.iterdir()} if folder.is_dir() else set()
         number = 1
-        for clips in split_uniform(day.clips):
+        for clips in probe.split_by_format(day.clips, lambda c: c.info):
             while True:
                 stem = day.date if number == 1 else f"{day.date}_{number:02d}"
                 number += 1
@@ -495,68 +459,6 @@ def copy_checked(source, target, on_bytes=None) -> str:
     return sha
 
 
-# Joining MP4 clips repeats each clip's decoder headers inside the stream. Those
-# header units (not picture data) are left out so the comparison is like for like.
-_HEADER_UNITS = {"h264": "7|8|9", "hevc": "32|33|34|35"}
-
-
-def packet_hashes(path, ffmpeg_exe) -> dict:
-    """Stream kind -> list of (size, checksum) for every stored frame."""
-    cmd = [ffmpeg_exe, "-v", "error", "-i", str(path), "-c", "copy"]
-    units = _HEADER_UNITS.get(probe.probe_clip(path, ffmpeg_exe).video_codec)
-    if units:
-        cmd += ["-bsf:v", f"filter_units=remove_types={units}"]
-    cmd += ["-f", "framemd5", "-"]
-    done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                          errors="replace")
-    if done.returncode != 0:
-        raise ImportProblem(f"{Path(path).name} could not be checked: {done.stderr.strip()[-300:]}")
-    kinds, frames = {}, {}
-    for line in done.stdout.splitlines():
-        if line.startswith("#media_type"):
-            number, kind = line.split(" ", 1)[1].split(":")
-            kinds[number.strip()] = kind.strip()
-        elif line and not line.startswith("#"):
-            cells = [c.strip() for c in line.split(",")]
-            frames.setdefault(kinds[cells[0]], []).append((cells[4], cells[5]))
-    return frames
-
-
-def check_join(sources, joined, ffmpeg_exe):
-    """Prove that every frame of every clip is in the joined file, in order."""
-    expected = {}
-    for source in sources:
-        for kind, frames in packet_hashes(source, ffmpeg_exe).items():
-            expected.setdefault(kind, []).extend(frames)
-    actual = packet_hashes(joined, ffmpeg_exe)
-    for kind in ("video", "audio"):
-        want, got = expected.get(kind, []), actual.get(kind, [])
-        if want != got:
-            raise ImportProblem(
-                f"The joined video does not match its clips ({kind}: expected {len(want)} "
-                f"pieces, found {len(got)}). It was not saved to the drive.")
-
-
-def check_playback(infos, joined, ffmpeg_exe):
-    """Decode a moment from every clip inside the joined file.
-
-    check_join proves the data is all there; this proves a player can use it.
-    """
-    if Path(joined).suffix.lower() not in _ONE_SETUP:
-        return
-    start = 0.0
-    for info in infos:
-        cmd = [ffmpeg_exe, "-v", "error", "-ss", f"{start + info.duration / 2:.3f}", "-i", str(joined),
-               "-map", "0:v:0", "-frames:v", "5", "-f", "framemd5", "-"]
-        done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              errors="replace")
-        frames = [x for x in done.stdout.splitlines() if x and not x.startswith("#")]
-        if done.returncode != 0 or done.stderr.strip() or not frames:
-            raise ImportProblem(f"The joined video does not play correctly at {info.path.name}. "
-                                "It was not saved to the drive.")
-        start += info.duration
-
-
 def _need_space(folder, needed, label):
     free = shutil.disk_usage(folder).free
     if free < needed + SPACE_MARGIN:
@@ -609,10 +511,13 @@ def save_part(part, card, archive, ledger, staging, ffmpeg_exe, on_step=None, on
         errors = []
         if not merge.run_passthrough_merge(ffmpeg_exe, infos, joined, log=errors.append):
             raise ImportProblem("The clips could not be joined. " + " ".join(errors))
-        step("checking every frame")
-        check_join([path for path, _ in staged], joined, ffmpeg_exe)
-        step("checking playback")
-        check_playback(infos, joined, ffmpeg_exe)
+        try:
+            step("checking every frame")
+            joins.check_join([path for path, _ in staged], joined, ffmpeg_exe)
+            step("checking playback")
+            joins.check_playback(infos, joined, ffmpeg_exe)
+        except joins.JoinProblem as exc:
+            raise ImportProblem(f"{exc} It was not saved to the drive.")
         source, sha = joined, file_hash(joined)
     else:
         source, sha = staged[0]

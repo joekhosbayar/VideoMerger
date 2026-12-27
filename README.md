@@ -54,7 +54,7 @@ It starts a private server on `127.0.0.1` and opens the app in your browser. Fro
 
 1. **Choose a folder** with the folder button (native macOS chooser) or paste a path. Recent folders are one click away.
 2. **Review the plan.** Each recording session becomes a card showing its clips, duration, size, output filename, and whether it will be a **Lossless join** (stream copy) or a **Re-encode**. Expand a card to see a thumbnail of every clip; values that differ from the rest are highlighted.
-3. **Adjust.** Untick sessions you don't want, click clips to leave them out (dropping the odd portrait clip often turns a re-encode into a lossless join), and choose the output size for re-encoded sessions.
+3. **Adjust.** Untick sessions you don't want, click clips to leave them out and choose whether mixed formats stay in separate files or are combined into one re-encoded video.
 4. **Merge.** Live per-session progress and an overall ETA. Cancel at any time; partial files and temp files are cleaned up and existing outputs are left untouched. Your Mac is kept awake while merging.
 
 Settings (folders, encoder, quality, grouping gap, file types) are remembered in `~/.videomerger.json`. The server only accepts requests from this machine with a per-launch token. Options: `--port 8765`, `--no-browser`.
@@ -100,7 +100,8 @@ python main.py <directory> [options]
 | `-e`, `--extensions`    | *(all common)* | Restrict to specific extensions (e.g. `.mts .mp4`).                                                |
 | `--proximity`           | `3600`       | Max gap in **seconds** between consecutive clips to still group them together. Default is 1 hour.    |
 | `--dry-run`             |              | Show grouping and planned merges without running ffmpeg.                                             |
-| `--target-dimension`    | *(prompt)*   | Target `WxH` for non-uniform groups (e.g. `1920x1080`). Skips prompting.                              |
+| `--combine-mixed`       |              | Re-encode clips of different formats into one video per date instead of one file per format.         |
+| `--target-dimension`    | *(prompt)*   | Size for `--combine-mixed` (e.g. `1920x1080`). Turns it on and skips prompting.                       |
 | `--encoder`             | `libx264`    | `libx264` or `h264_videotoolbox` (Mac hardware encoding — faster, some quality cost).                |
 | `--crf`                 | `18`         | Quality for `libx264`; lower is better. Ignored by `h264_videotoolbox`.                              |
 | `--bitrate`             | `12M`        | Bitrate for `h264_videotoolbox`, which has no CRF mode. Ignored by `libx264`.                        |
@@ -164,26 +165,37 @@ Use `--extensions` to restrict to a subset if needed.
 
 This handles the common scenario where a camera's clock is set to a different timezone and a recording session spans midnight.
 
-## Handling Mixed Dimensions
+## Handling Mixed Formats
 
-Before merging, every clip in a group is probed and the group is classified.
+Every clip is probed before merging. Clips can be joined without re-encoding only
+if they agree on display size, rotation, frame rate, file extension, video codec,
+decoder setup (bit depth and similar), and audio format.
 
-**Passthrough** — every clip agrees on display dimensions, frame rate, file
-extension, video codec, and audio codec/sample rate/channel layout. The group is
-stream-copied exactly as before: fast, lossless, source extension preserved.
+**All the same** - the clips are joined as they are: fast and lossless.
 
-**Normalize** — anything disagrees. The group is re-encoded through a single
-filter graph that letterboxes each clip into a chosen target dimension and
-normalizes frame rate. Output is always `.mp4`.
+**Mixed (default)** - each format gets its own lossless file, named
+`2026-05-13_01.mp4`, `2026-05-13_02.mp4`, and so on. A format with one clip is
+copied exactly, so nothing from that day is left out.
 
-### Why non-uniform groups must be re-encoded
+**Mixed with `--combine-mixed`** - everything is re-encoded into one `.mp4`, with
+black bars where the shape differs. This takes longer and loses some quality.
+`--target-dimension` turns this on too.
+
+### Checks
+
+A merged file only takes its final name after it passes. Lossless MP4, MOV, and
+MTS joins are compared with the original clips frame by frame, and a moment from
+every clip is test-played in MP4-style files. If a check fails, the new file is
+removed, any earlier file of that name is kept, the other dates still run, and
+the command ends with `KEEP THE ORIGINAL CLIPS` and exit code 1.
+
+### Why mixed clips can't simply be joined
 
 A stream copy moves compressed bytes without decoding them. Concatenating that
 way writes **one** H.264 SPS header — taken from the first clip — and appends
 every clip's packets behind it. A decoder set up for 1920×1080 that is then
 handed 1080×1920 packets does not error; it misinterprets them, which is what
-produces garbled output. The only fix is to decode to raw pixels, resize, and
-encode once.
+produces garbled output. They have to stay in separate files or be re-encoded.
 
 That gate checks codecs and audio parameters too, not just dimensions, because
 those are equally part of what a stream copy assumes.
@@ -197,7 +209,7 @@ such a group would look uniform and still merge incorrectly.
 
 ### Choosing a target
 
-For each non-uniform group you are offered the dimensions actually detected in
+With `--combine-mixed`, for each mixed group you are offered the dimensions actually detected in
 that group (most common first) plus common presets. After the first choice, you
 can apply the same target to the remaining non-uniform groups.
 

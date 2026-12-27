@@ -31,7 +31,7 @@ def test_scan_plan_and_merge(session, make_clip, tmp_path):
     make_clip("c.mp4", size="240x320")
     out = tmp_path / "out"
 
-    session.start_scan(str(tmp_path), str(out), [".mp4"], 3600)
+    session.start_scan(str(tmp_path), str(out), [".mp4"], 3600, combine_mixed=True)
     snap = wait_for(session, {"ready"})
     assert len(snap["groups"]) == 1
     group = snap["groups"][0]
@@ -52,7 +52,7 @@ def test_cancel_removes_partial_output(session, make_clip, tmp_path):
     make_clip("a.mp4", size="640x360", duration=8.0)
     make_clip("b.mp4", size="360x640", duration=8.0)
     out = tmp_path / "out"
-    session.start_scan(str(tmp_path), str(out), [".mp4"], 3600)
+    session.start_scan(str(tmp_path), str(out), [".mp4"], 3600, combine_mixed=True)
     wait_for(session, {"ready"})
     session.start_merge(str(out), "libx264", 18, "12M")
     time.sleep(0.5)
@@ -60,6 +60,21 @@ def test_cancel_removes_partial_output(session, make_clip, tmp_path):
     snap = wait_for(session, {"finished"})
     assert snap["job"]["cancelled"]
     assert not any(out.iterdir()), list(out.iterdir())
+
+
+def test_mixed_formats_stay_separate_by_default(session, make_clip, tmp_path):
+    make_clip("a.mp4", size="320x240")
+    make_clip("b.mp4", size="320x240", freq=880)
+    lone = make_clip("c.mp4", size="240x320")
+    out = tmp_path / "out"
+    session.start_scan(str(tmp_path), str(out), [".mp4"], 3600)
+    snap = wait_for(session, {"ready"})
+    assert [(g["mode"], g["clip_count"]) for g in snap["groups"]] == [("passthrough", 2), ("passthrough", 1)]
+    session.start_merge(str(out), "libx264", 23, "12M")
+    snap = wait_for(session, {"finished"})
+    assert [s["state"] for s in snap["job"]["status"].values()] == ["done", "done"], snap["log"]
+    assert (out / snap["groups"][1]["output_name"]).read_bytes() == lone.read_bytes()
+    assert len(list(out.iterdir())) == 2
 
 
 def test_bad_inputs_are_user_errors(session, tmp_path):

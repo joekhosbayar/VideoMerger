@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -24,6 +25,7 @@ class ClipInfo:
     audio_sample_rate: int | None
     audio_layout: str | None
     extension: str
+    decoder: str = ""  # fingerprint of the decoder setup, see decoder_setup()
 
 
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
@@ -100,6 +102,31 @@ def parse_ffmpeg_stderr(stderr: str, path: Path) -> ClipInfo:
     )
 
 
+# These containers keep one decoder setup for the whole video. Transport streams
+# (.mts) repeat it as they go, so they can change setup between clips.
+ONE_SETUP = {".mp4", ".mov", ".m4v", ".3gp", ".3g2", ".mkv", ".f4v"}
+_SETUP_UNITS = {"h264": ("h264_mp4toannexb", "7|8"), "hevc": ("hevc_mp4toannexb", "32|33|34")}
+
+
+def decoder_setup(info: ClipInfo, ffmpeg_exe: str) -> str:
+    """Fingerprint of what a player needs to decode this clip (bit depth and so on).
+
+    Clips with different setups can be joined without an error, but everything
+    after the first change is unplayable.
+    """
+    units = _SETUP_UNITS.get(info.video_codec)
+    if not units or info.extension not in ONE_SETUP:
+        return ""
+    cmd = [ffmpeg_exe, "-v", "error", "-i", str(Path(info.path).absolute()), "-map", "0:v:0",
+           "-c", "copy", "-frames:v", "1",
+           "-bsf:v", f"{units[0]},filter_units=pass_types={units[1]}", "-f", info.video_codec, "-"]
+    done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
+    if done.returncode != 0 or not done.stdout:
+        # Unknown setup: never join it with anything else.
+        return f"unknown {info.path}"
+    return hashlib.sha256(done.stdout).hexdigest()
+
+
 def probe_clip(path: Path, ffmpeg_exe: str) -> ClipInfo:
     """Read one clip's metadata.
 
@@ -113,7 +140,8 @@ def probe_clip(path: Path, ffmpeg_exe: str) -> ClipInfo:
         )
     except OSError as exc:
         raise ProbeError(f"Could not run ffmpeg on {path}: {exc}") from exc
-    return parse_ffmpeg_stderr(completed.stderr, Path(path))
+    info = parse_ffmpeg_stderr(completed.stderr, Path(path))
+    return replace(info, decoder=decoder_setup(info, ffmpeg_exe))
 
 
 def probe_clips(paths, ffmpeg_exe: str, on_progress=None) -> list[ClipInfo]:
@@ -147,13 +175,28 @@ def fps_key(clip: ClipInfo) -> float:
 # and stream-copying those produces the same silent corruption.
 _GATE = (
     ("dimensions", lambda c: c.display_size),
+    # Same display size can still be stored sideways or upside down.
+    ("rotation", lambda c: c.rotate),
     ("frame rate", fps_key),
     ("extension", lambda c: c.extension),
     ("video codec", lambda c: c.video_codec),
+    ("video encoding", lambda c: c.decoder),
     ("audio codec", lambda c: c.audio_codec),
     ("audio sample rate", lambda c: c.audio_sample_rate),
     ("audio channel layout", lambda c: c.audio_layout),
 )
+
+
+def format_key(clip: ClipInfo) -> tuple:
+    return tuple(extract(clip) for _, extract in _GATE)
+
+
+def split_by_format(items, info=lambda item: item) -> list:
+    """Items whose clips share a format, in order, so each set joins losslessly."""
+    sets = {}
+    for item in items:
+        sets.setdefault(format_key(info(item)), []).append(item)
+    return list(sets.values())
 
 
 def classify_group(clips: list[ClipInfo]) -> GroupPlan:

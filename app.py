@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlparse
 import imageio_ffmpeg
 
 import core
+import joins
 import merge as merge_mod
 import probe
 
@@ -45,6 +46,7 @@ DEFAULT_SETTINGS = {
     "recent_sources": [],
     "extensions": core.DEFAULT_EXTENSIONS,
     "proximity": core.DEFAULT_PROXIMITY,
+    "combine_mixed": False,
     "encoder": "libx264",
     "crf": 18,
     "bitrate": "12M",
@@ -132,7 +134,8 @@ class Session:
 
     # ---- scanning --------------------------------------------------------
 
-    def start_scan(self, directory: str, output: str, extensions, proximity) -> None:
+    def start_scan(self, directory: str, output: str, extensions, proximity,
+                   combine_mixed=False) -> None:
         with self.lock:
             if self._busy():
                 raise UserError("Wait for the current task to finish first.")
@@ -149,7 +152,8 @@ class Session:
 
             out = Path(os.path.expanduser(output or str(ROOT / "output"))).resolve()
             self.settings.update(source=str(src), output=str(out),
-                                 extensions=exts, proximity=proximity)
+                                 extensions=exts, proximity=proximity,
+                                 combine_mixed=bool(combine_mixed))
             recents = [str(src)] + [r for r in self.settings["recent_sources"] if r != str(src)]
             self.settings["recent_sources"] = recents[:6]
             save_settings(self.settings)
@@ -162,9 +166,9 @@ class Session:
             self.log.clear()
             self.source = str(src)
             self.scan = {"stage": "Finding videos", "done": 0, "total": 0, "current": ""}
-            self._start(self._scan, src, out, exts, proximity)
+            self._start(self._scan, src, out, exts, proximity, bool(combine_mixed))
 
-    def _scan(self, src: Path, out: Path, exts, proximity) -> None:
+    def _scan(self, src: Path, out: Path, exts, proximity, combine_mixed) -> None:
         self._log(f"Scanning {src}")
         files = core.discover(src, exts, output_dir=out)
         if self.cancel_event.is_set():
@@ -207,8 +211,10 @@ class Session:
                     self._log(f"Skipping unreadable clip {sf.path.name}: {err}", "warn")
                 else:
                     members.append((sf, info))
+            parts = [members] if combine_mixed else probe.split_by_format(members, lambda m: m[1])
             if len(members) > 1:
-                groups.append({"date": g.logical_date, "members": members})
+                for part in parts:
+                    groups.append({"date": g.logical_date, "members": part, "separate": len(parts) > 1})
             else:
                 singles.extend(sf for sf, _ in members)  # nothing left to join
 
@@ -246,13 +252,14 @@ class Session:
             "date": raw["date"],
             "clips": clips,
             "enabled": True,
+            "separate": raw["separate"],  # one format of a mixed day; may be a lone clip
             "target": None,          # user override (w, h); None = recommended
             "plan": None,
         }
 
     def _replan(self, group: dict) -> None:
         infos = [c["info"] for c in group["clips"] if c["included"]]
-        if len(infos) < 2:
+        if len(infos) < (1 if group["separate"] else 2):
             group["plan"] = {"mode": "skip", "differences": [], "menu": [],
                              "target": None, "fps": None}
             return
@@ -409,23 +416,25 @@ class Session:
             with self.lock:
                 status["detail"] = f"Re-encoding clip {index + 1} of {total} · {clip.path.name}"
 
+        def on_check():
+            with self.lock:
+                status["detail"] = "Checking the result"
+
         def log(message):
             self._log(f"{group['output_name']}: {message.strip()}",
                       "error" if "fail" in message.lower() else "info")
 
         try:
-            if plan["mode"] == probe.NORMALIZE:
-                ok = merge_mod.run_normalize_merge(
-                    self.ffmpeg, infos, tuple(plan["target"]), plan["fps"], output_path,
-                    encoder=encoder, crf=crf, bitrate=bitrate,
-                    on_progress=on_progress, on_clip=on_clip,
-                    cancel=self.cancel_event, log=log)
-            else:
+            encode = plan["mode"] == probe.NORMALIZE
+            if not encode:
                 with self.lock:
-                    status["detail"] = "Joining clips (lossless stream copy)"
-                ok = merge_mod.run_passthrough_merge(
-                    self.ffmpeg, infos, output_path, on_progress=on_progress,
-                    cancel=self.cancel_event, log=log)
+                    status["detail"] = ("Joining clips (lossless stream copy)" if len(infos) > 1
+                                        else "Copying the clip")
+            ok = joins.save(
+                self.ffmpeg, infos, output_path,
+                target=tuple(plan["target"]) if encode else None, fps=plan["fps"],
+                on_progress=on_progress, on_clip=on_clip, on_check=on_check,
+                cancel=self.cancel_event, log=log, encoder=encoder, crf=crf, bitrate=bitrate)
         except merge_mod.MergeCancelled:
             with self.lock:
                 status.update(state="cancelled", detail="Cancelled")
@@ -544,6 +553,7 @@ class Session:
             "id": g["id"],
             "date": g["date"],
             "enabled": g["enabled"],
+            "separate": g["separate"],
             "output_name": g["output_name"],
             "output_exists": (out_dir / g["output_name"]).exists(),
             "mode": plan["mode"],
@@ -746,7 +756,8 @@ def make_handler(session: Session, token: str, port_ref: dict):
         def _dispatch(self, route, body):
             if route == "/api/scan":
                 session.start_scan(body.get("directory"), body.get("output"),
-                                   body.get("extensions"), body.get("proximity"))
+                                   body.get("extensions"), body.get("proximity"),
+                                   bool(body.get("combine_mixed")))
             elif route == "/api/merge":
                 session.start_merge(body.get("output"), body.get("encoder"),
                                     body.get("crf"), body.get("bitrate"))

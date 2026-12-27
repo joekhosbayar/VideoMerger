@@ -9,7 +9,7 @@
   const els = {
     status: $("status"), source: $("source"), output: $("output"), recents: $("recents"),
     recentList: $("recent-sources"), pickSource: $("pick-source"), pickOutput: $("pick-output"),
-    diskHint: $("disk-hint"), gap: $("gap"), chips: $("ext-chips"), crf: $("crf"), crfOut: $("crf-out"),
+    diskHint: $("disk-hint"), gap: $("gap"), combine: $("combine"), chips: $("ext-chips"), crf: $("crf"), crfOut: $("crf-out"),
     bitrate: $("bitrate"), qualityCrf: $("quality-crf"), qualityBitrate: $("quality-bitrate"),
     scan: $("scan"), banner: $("banner"), content: $("content"), actionbar: $("actionbar"),
     summary: $("action-summary"), progress: $("action-progress"), overallFill: $("overall-fill"),
@@ -119,6 +119,7 @@
     els.source.value = s.source || "";
     els.output.value = s.output || "";
     els.gap.value = Math.round((s.proximity ?? 3600) / 60);
+    els.combine.checked = Boolean(s.combine_mixed);
     extensions = new Set((s.extensions && s.extensions.length ? s.extensions : ALL_EXTENSIONS));
     setEncoder(s.encoder || "libx264");
     els.crf.value = s.crf ?? 18;
@@ -166,7 +167,7 @@
     renderRecents(state.settings.recent_sources);
 
     const busy = state.phase === "scanning" || state.phase === "running";
-    [els.source, els.output, els.gap, els.pickSource, els.pickOutput, els.crf, els.bitrate]
+    [els.source, els.output, els.gap, els.combine, els.pickSource, els.pickOutput, els.crf, els.bitrate]
       .forEach((el) => { el.disabled = busy; });
     document.querySelectorAll("[data-encoder], .chip, .recents button").forEach((el) => { el.disabled = busy; });
     els.scan.disabled = busy;
@@ -237,7 +238,7 @@
             <ol class="steps">
               <li><b>1</b><span>Choose the folder with your clips — an SD card, a camera, or anything on disk.</span></li>
               <li><b>2</b><span>Scan it. Review each session, drop clips you don't want, and pick a size if they don't match.</span></li>
-              <li><b>3</b><span>Merge. Matching clips are joined losslessly in seconds; mixed ones are re-encoded.</span></li>
+              <li><b>3</b><span>Merge. Matching clips are joined losslessly in seconds; each format gets its own file unless you choose to combine them.</span></li>
             </ol>
           </div>`;
       }
@@ -320,8 +321,8 @@
     const badge = g.mode === "normalize"
       ? `<span class="badge encode">${icon("encode")}Re-encode</span>`
       : g.mode === "skip"
-        ? `<span class="badge skip">Needs 2+ clips</span>`
-        : `<span class="badge copy">${icon("copy")}Lossless join</span>`;
+        ? `<span class="badge skip">${g.separate ? "No clips" : "Needs 2+ clips"}</span>`
+        : `<span class="badge copy">${icon("copy")}${g.clip_count === 1 ? "Exact copy" : "Lossless join"}</span>`;
 
     const timeRange = `${fmtTime(g.start)} – ${fmtTime(g.end)}`;
     const meta = [
@@ -329,6 +330,7 @@
       `<span>${fmtDuration(g.duration)}</span>`,
       `<span>${fmtBytes(g.bytes)}</span>`,
       `<span>→ <span class="out">${esc(g.output_name)}</span></span>`,
+      g.separate ? `<span>one of several formats that day</span>` : "",
       g.output_exists && !(st && st.state === "done") ? `<span class="overwrite">Replaces existing file</span>` : "",
     ].join("");
 
@@ -547,6 +549,7 @@
   document.querySelectorAll("[data-encoder]").forEach((b) => b.addEventListener("click", () => setEncoder(b.dataset.encoder)));
   els.crf.addEventListener("input", () => { els.crfOut.textContent = `CRF ${els.crf.value}`; });
   els.scan.addEventListener("click", startScan);
+  els.combine.addEventListener("change", () => { if (state && state.groups.length) startScan(); });
 
   function startScan() {
     const directory = els.source.value.trim();
@@ -557,6 +560,7 @@
       output: els.output.value.trim(),
       extensions: [...extensions],
       proximity: Number.isFinite(minutes) ? Math.round(minutes * 60) : 3600,
+      combine_mixed: els.combine.checked,
     }).then(() => poll());
   }
 

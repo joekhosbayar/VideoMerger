@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 from datetime import datetime
 
 import imageio_ffmpeg
 import probe
-import merge as merge_mod
+import joins
 import core
 
 DEFAULT_EXTENSIONS = core.DEFAULT_EXTENSIONS
@@ -32,8 +31,11 @@ def build_parser():
                         help="Max gap in seconds between consecutive clips to still group them together. Default is 1 hour.")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show grouping and planned merges without running ffmpeg.")
+    parser.add_argument("--combine-mixed", action="store_true",
+                        help="Re-encode clips of different formats into one video per date. "
+                             "By default each format gets its own file, with no quality loss.")
     parser.add_argument("--target-dimension", type=_dimension_arg, default=None, metavar="WxH",
-                        help="Target dimension for non-uniform groups (e.g. 1920x1080). Skips prompting.")
+                        help="Size for --combine-mixed (e.g. 1920x1080). Turns it on and skips prompting.")
     parser.add_argument("--encoder", choices=["libx264", "h264_videotoolbox"], default="libx264",
                         help="Video encoder used when normalizing. h264_videotoolbox uses Mac hardware encoding.")
     parser.add_argument("--crf", type=int, default=18,
@@ -111,17 +113,15 @@ def main():
         else:
             groups.append([f])
 
-    # Filter out groups with only 1 clip
-    groups_to_merge = [g for g in groups if len(g) > 1]
-
-    if not groups_to_merge:
+    lone = [g[0] for g in groups if len(g) == 1]
+    groups = [g for g in groups if len(g) > 1]
+    if lone:
+        print("Only one clip on these dates, so there is nothing to merge. Left where they are:")
+        for clip in lone:
+            print(f"  - {clip['logical_date']}: {clip['path']}")
+    if not groups:
         print("No groups found with more than 1 clip. Nothing to merge.")
         return
-
-    # 4. Merging
-    output_dir = Path(args.output)
-    if not args.dry_run:
-        output_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -129,104 +129,97 @@ def main():
         print(f"Error: could not locate ffmpeg via imageio-ffmpeg: {exc}")
         sys.exit(1)
 
-    # --- Probe every clip up front ---
-    def show_progress(index, total, path):
-        print(f"\rProbing clips: {index}/{total}", end="", flush=True)
-
-    probed = {}
-    failed_groups = set()
-    for group_index, group in enumerate(groups_to_merge):
-        valid_clips = []
-        valid_infos = []
-        for index, clip in enumerate(group, 1):
-            show_progress(index, len(group), clip["path"])
+    # 4. Probe every clip, then decide the output files
+    combine = args.combine_mixed or args.target_dimension is not None
+    unreadable = []
+    outputs = []  # one entry per output file
+    total = sum(len(g) for g in groups)
+    done = 0
+    for group in groups:
+        readable = []
+        for clip in group:
+            done += 1
+            print(f"\rProbing clips: {done}/{total}", end="", flush=True)
             try:
-                info = probe.probe_clip(clip["path"], ffmpeg_exe)
-                valid_clips.append(clip)
-                valid_infos.append(info)
+                readable.append((clip, probe.probe_clip(clip["path"], ffmpeg_exe)))
             except probe.ProbeError as exc:
+                unreadable.append(clip["path"])
                 print(f"\nWarning: Skipping corrupted/invalid clip {clip['path'].name}: {exc}")
-        
-        if len(valid_clips) > 1:
-            groups_to_merge[group_index] = valid_clips
-            probed[group_index] = valid_infos
-        else:
-            failed_groups.add(group_index)
-            print(f"\nSkipping group {group[0]['logical_date']}: Not enough valid clips left.")
+        if not readable:
+            continue
+        plan = probe.classify_group([info for _, info in readable])
+        mixed = plan.mode == probe.NORMALIZE
+        parts = [readable] if combine or not mixed else probe.split_by_format(readable, lambda m: m[1])
+        for part in parts:
+            outputs.append({"date": group[0]["logical_date"], "members": part, "plan": plan,
+                            "encode": mixed and combine, "separate": len(parts) > 1})
     print()
 
-    # --- Classify and resolve targets ---
-    plans = {i: probe.classify_group(clips) for i, clips in probed.items()}
-    normalize_indices = [i for i, plan in plans.items() if plan.mode == probe.NORMALIZE]
-
     selector = probe.TargetSelector(forced=args.target_dimension)
-    targets = {}
-    for position, group_index in enumerate(normalize_indices):
-        group_date = groups_to_merge[group_index][0]["logical_date"]
-        targets[group_index] = selector.select(
-            group_date, probed[group_index],
-            remaining=len(normalize_indices) - position - 1)
+    encodes = [o for o in outputs if o["encode"]]
+    for position, item in enumerate(encodes):
+        item["target"] = selector.select(item["date"], [info for _, info in item["members"]],
+                                         remaining=len(encodes) - position - 1)
 
-    date_group_counts = {}
-    for group in groups_to_merge:
-        group_date = group[0]["logical_date"]
-        date_group_counts[group_date] = date_group_counts.get(group_date, 0) + 1
+    names = core.output_filenames(
+        [core.DateGroup(logical_date=o["date"]) for o in outputs],
+        [".mp4" if o["encode"] else o["members"][0][1].path.suffix for o in outputs])
 
-    date_current_index = {}
+    # 5. Merging
+    output_dir = Path(args.output)
+    if not args.dry_run:
+        output_dir.mkdir(parents=True, exist_ok=True)
 
-    for group_index, group in enumerate(groups_to_merge):
-        if group_index in failed_groups:
-            continue
+    failed = []
+    explained = set()
+    for item, name in zip(outputs, names):
+        clips = [info for _, info in item["members"]]
+        if item["separate"] and item["date"] not in explained:
+            explained.add(item["date"])
+            print(f"\n{item['date']} has clips that differ in {', '.join(item['plan'].differences)}. "
+                  "Each format gets its own file, with no quality loss.\n"
+                  "Use --combine-mixed to re-encode them into one video instead.")
 
-        group_date = group[0]["logical_date"]
-        clips = probed[group_index]
-        plan = plans[group_index]
-        normalizing = plan.mode == probe.NORMALIZE
-        ext = ".mp4" if normalizing else group[0]["path"].suffix
-
-        if date_group_counts[group_date] > 1:
-            date_current_index[group_date] = date_current_index.get(group_date, 0) + 1
-            output_filename = f"{group_date}_{date_current_index[group_date]:02d}{ext}"
-        else:
-            output_filename = f"{group_date}{ext}"
-
-        output_path = output_dir / output_filename
-
-        print(f"\nGroup: {group_date} (Output: {output_filename})")
-        for source, info in zip(group, clips):
-            clip_time = datetime.fromtimestamp(source['time']).strftime('%Y-%m-%d %H:%M:%S')
+        print(f"\nGroup: {item['date']} (Output: {name})")
+        for source, info in item["members"]:
+            clip_time = datetime.fromtimestamp(source["time"]).strftime("%Y-%m-%d %H:%M:%S")
             print(f"  - {source['path']} ({info.display_size[0]}x{info.display_size[1]}, "
                   f"{info.fps:g}fps, Time: {clip_time})")
 
-        # Report the plan first, so --dry-run can stop before any command is
-        # built. Building a passthrough command needs a real temp concat list,
-        # which a dry run must not create.
-        if normalizing:
-            target = targets[group_index]
-            fps = probe.target_fps(clips)
-            print(f"  Mismatched {', '.join(plan.differences)} "
+        target = fps = None
+        if item["encode"]:
+            target, fps = item["target"], probe.target_fps(clips)
+            print(f"  Mismatched {', '.join(item['plan'].differences)} "
                   f"-> re-encoding to {target[0]}x{target[1]} @ {fps:g}fps")
             for info in clips:
                 if info.display_size != target:
                     print(f"    letterbox: {info.path.name} "
                           f"({info.display_size[0]}x{info.display_size[1]})")
+        elif len(clips) == 1:
+            print("  One clip -> exact copy")
         else:
             print("  Uniform -> stream copy (no re-encode)")
 
         if args.dry_run:
             continue
 
-        if normalizing:
-            print(f"Merging into {output_path} (two-pass normalize)...")
-            if merge_mod.run_normalize_merge(
-                ffmpeg_exe, clips, target, fps, output_path,
-                encoder=args.encoder, crf=args.crf, bitrate=args.bitrate
-            ):
-                print("Merge complete.")
+        output_path = output_dir / name
+        print(f"Merging into {output_path}...")
+        if joins.save(ffmpeg_exe, clips, output_path, target=target, fps=fps,
+                      on_check=lambda: print("  Checking the result..."),
+                      encoder=args.encoder, crf=args.crf, bitrate=args.bitrate):
+            print("Merge complete and checked.")
         else:
-            print(f"Merging into {output_path}...")
-            if merge_mod.run_passthrough_merge(ffmpeg_exe, clips, output_path):
-                print("Merge complete.")
+            failed.append(name)
+            print(f"NOT SAVED: {name}")
+
+    if failed or unreadable:
+        print("\nKEEP THE ORIGINAL CLIPS. Not everything was merged:")
+        for name in failed:
+            print(f"  - {name} failed")
+        for path in unreadable:
+            print(f"  - {path} could not be read")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

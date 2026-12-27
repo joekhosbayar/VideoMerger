@@ -22,13 +22,13 @@ def make_clip(ffmpeg_exe, tmp_path):
     """
 
     def _make(name, size="640x360", rate="30", duration=1.0,
-              audio=True, rotate=None, freq=440) -> Path:
+              audio=True, rotate=None, freq=440, pix_fmt="yuv420p") -> Path:
         path = tmp_path / name
         cmd = [ffmpeg_exe, "-y", "-v", "error",
                "-f", "lavfi", "-i", f"testsrc=size={size}:rate={rate}:duration={duration}"]
         if audio:
             cmd += ["-f", "lavfi", "-i", f"sine=frequency={freq}:duration={duration}"]
-        cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+        cmd += ["-c:v", "libx264", "-pix_fmt", pix_fmt]
         if audio:
             cmd += ["-c:a", "aac"]
         cmd += [str(path)]

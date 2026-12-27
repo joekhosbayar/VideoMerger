@@ -61,8 +61,18 @@ Container `creation_time` is UTC, so it ranks below the file name: DJI names cli
 
 **Join check:** `check_join` compares per-packet MD5s of all clips with the joined file. H.264/HEVC parameter-set units are filtered out first, because the MP4 concat path repeats them in-band and would cause false mismatches.
 
-**Decoder setup:** Matching codec, size, and frame rate is not enough to join MP4s. The Osmo Pocket 3 switches between 10-bit and 8-bit HEVC, and a joined MP4 carries only the first clip's parameter sets, so every later clip fails to decode while its packets still pass `check_join`. Clips are therefore grouped by a hash of their parameter sets, and `check_playback` decodes a moment of each clip in the joined file. `main.py` and `app.py` do not have this protection yet.
+**Decoder setup:** Matching codec, size, and frame rate is not enough to join MP4s. The Osmo Pocket 3 switches between 10-bit and 8-bit HEVC, and a joined MP4 carries only the first clip's parameter sets, so every later clip fails to decode while its packets still pass `check_join`. Clips are therefore grouped by a hash of their parameter sets, and `check_playback` decodes a moment of each clip in the joined file. The fingerprint is part of `ClipInfo`, so every program gets it.
 
 **Ledger:** An entry is written as `pending` before the final rename, so an interruption between rename and record is resolved on the next run by hash. Paths are relative to the archive folder, and a clip counts as saved only if its file is still on the connected drive.
 
 **Tradeoff:** As with `main.py`, joined DJI files keep the main video and audio but drop telemetry and thumbnails. Single-clip days are exact copies.
+
+## 6. Safe Joins (`joins.py`)
+
+**The Bug:** `main.py` and `app.py` grouped clips by size, frame rate, and codec only. DJI days that switched between 10-bit and 8-bit, and clips rotated in opposite directions, were joined into files that ffmpeg reported as fine but would not play past the change.
+
+**The Fix:** `probe._GATE` is the single definition of "same format" (`format_key`, `split_by_format`, `classify_group`), used by all three programs. `main.py` and `app.py` write only through `joins.save`, which refuses mixed clips, writes to a hidden partial file, runs `check_join` and `check_playback`, and then renames. Never call the `merge.py` runners directly for a user's output.
+
+**Default changed:** mixed days now give one lossless file per format. Re-encoding into one video is opt-in (`--combine-mixed`, or the checkbox in the UI). A lone clip of a mixed day is copied exactly, because people delete the originals afterwards.
+
+**Tradeoff:** the frame check reads the clips and the result again, which adds time to each merge. Frame comparison is limited to MP4/MOV/M4V/MTS/M2TS; a moment already damaged in the original clip does not fail the playback check.

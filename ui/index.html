@@ -59,6 +59,8 @@
           <input id="gap" type="number" min="0" step="5" inputmode="numeric">
           <span>minutes</span>
         </div>
+        <label class="option"><input type="checkbox" class="check" id="combine">
+          <span>Combine mixed formats into one video<small>Re-encodes and loses some quality. Off keeps each format as its own file.</small></span></label>
         <details class="disclosure">
           <summary><svg><use href="#i-chevron"/></svg>File types</summary>
           <div class="chips" id="ext-chips"></div>
@@ -67,7 +69,7 @@
 
       <section class="panel">
         <h2 class="panel-title">Re-encoding</h2>
-        <p class="hint hint-tight">Only used for sessions whose clips don't match. Matching sessions are joined losslessly.</p>
+        <p class="hint hint-tight">Only used when mixed formats are combined. Everything else is joined losslessly.</p>
         <div class="segmented" role="radiogroup" aria-label="Encoder">
           <button type="button" role="radio" data-encoder="libx264">
             <strong>Best quality</strong><span>libx264 · slower</span>

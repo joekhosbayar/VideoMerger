@@ -282,7 +282,7 @@ def test_unplayable_join_is_rejected(rig, monkeypatch, capsys):
         return done
 
     monkeypatch.setattr(importer.merge, "run_passthrough_merge", damaged)
-    monkeypatch.setattr(importer, "check_join", lambda *a: None)
+    monkeypatch.setattr(importer.joins, "check_join", lambda *a: None)
     assert rig.run() == 1
     assert "does not play correctly" in capsys.readouterr().out
     assert rig.saved() == []
