@@ -69,7 +69,7 @@ Connect a YouTube channel once and every video the app saves is then uploaded to
 The app needs a Google client ID, which each person who builds it creates once:
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable **YouTube Data API v3**.
-2. Set up the OAuth consent screen for external users, add the scopes `youtube.upload` and `youtube.readonly`, and publish it to **In production**. In testing mode, Google signs people out every 7 days.
+2. Set up the OAuth consent screen for external users, add the scopes `youtube.upload` and `youtube.readonly`, and publish it to **In production**. Publishing needs a homepage and a privacy policy link; this project uses its GitHub page and [PRIVACY.md](PRIVACY.md). In testing mode, only listed test users can connect and Google signs them out every 7 days.
 3. Create an OAuth client of type **iOS** with the bundle ID `com.joekhosbayar.videomerger`. This type works for Mac apps and has no secret.
 4. Put the client ID in `mac/google-client-id.txt` and build again.
 
