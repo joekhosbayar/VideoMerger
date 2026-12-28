@@ -1,4 +1,5 @@
 import AppKit
+import AuthenticationServices
 import Observation
 import VideoMergerCore
 
@@ -8,6 +9,8 @@ struct Summary: Identifiable {
     var videos: [VideoProgress]
     var stopped: String?
     var photos: Int
+    /// How many of the saved videos are now on their way to YouTube.
+    var uploading = 0
     var saved: [VideoProgress] { videos.filter { $0.state == .done } }
     var unsaved: [VideoProgress] { videos.filter { $0.state != .done } }
 }
@@ -33,6 +36,14 @@ final class AppModel {
     private var unchecked: Set<String> = []
 
     let thumbnails = Thumbnails()
+    /// Missing when the app was built without a Google client ID.
+    let uploader: Uploader?
+    private(set) var connecting = false
+    var showingUploads = false
+    private let clientID: String?
+    private var signIn: SignInWindow?
+    private var uploadAwake: NSObjectProtocol?
+    private var uploadThisSave = false
     private var engine: EngineClient?
     private var watcher: VolumeWatcher?
     private var awake: NSObjectProtocol?
@@ -40,11 +51,19 @@ final class AppModel {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        let google = GoogleSetup.current
+        clientID = google?.clientID
+        uploader = google.map { Uploader(youtube: YouTube(clientID: $0.clientID, tokens: $0.tokens, servers: $0.servers), file: $0.record) }
         recents = defaults.stringArray(forKey: "recents") ?? []
-        choices = Choices(archive: defaults.string(forKey: "archive") ?? Self.defaultArchive)
+        var choices = Choices(archive: defaults.string(forKey: "archive") ?? Self.defaultArchive)
         choices.fast = defaults.object(forKey: "fast") as? Bool ?? true
+        self.choices = choices
+        uploadAfterSaving = defaults.object(forKey: "upload") as? Bool ?? true
+        privacy = Privacy(rawValue: defaults.string(forKey: "privacy") ?? "") ?? .private
         startEngine()
         watcher = VolumeWatcher { [weak self] in self?.volumesChanged() }
+        uploader?.onActive = { [weak self] active in self?.keepAwakeForUploads(active) }
+        uploader?.kick()
     }
 
     // MARK: Engine
@@ -100,8 +119,11 @@ final class AppModel {
             startedSaving = .now
         case .video(let update):
             saving?.apply(update)
+            if update.state == .done, uploadThisSave, let path = update.path { uploader?.add(path, privacy: privacy) }
         case .finished(_, _, let stopped):
-            summary = Summary(videos: saving ?? [], stopped: stopped, photos: plan?.photos ?? 0)
+            var result = Summary(videos: saving ?? [], stopped: stopped, photos: plan?.photos ?? 0)
+            if uploadThisSave { result.uploading = result.saved.count }
+            summary = result
             endSaving()
             if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         case .cancelled(let during):
@@ -219,6 +241,7 @@ final class AppModel {
     }
 
     private func volumesChanged() {
+        uploader?.kick()
         if source == nil { engine?.send(.cards(archive: choices.archive)) }
         replan()
     }
@@ -231,6 +254,7 @@ final class AppModel {
         guard canSave else { return }
         saving = []
         stopping = false
+        uploadThisSave = willUpload
         awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
                                                       reason: "Saving videos to the drive")
         engine?.send(.save(dates: checkedDays.map(\.date), choices))
@@ -254,6 +278,63 @@ final class AppModel {
         engine = nil
         running?.close()
         running?.waitForExit(seconds: 5)
+    }
+
+    // MARK: YouTube
+
+    /// Send each saved video to YouTube too.
+    var uploadAfterSaving = true { didSet { defaults.set(uploadAfterSaving, forKey: "upload") } }
+    var privacy = Privacy.private { didSet { defaults.set(privacy.rawValue, forKey: "privacy") } }
+    var willUpload: Bool { uploadAfterSaving && uploader?.connected == true }
+    var isUploading: Bool { uploader?.active == true }
+
+    func connectYouTube() {
+        guard let clientID, let uploader, !connecting else { return }
+        connecting = true
+        let request = SignInRequest(clientID: clientID)
+        signIn = SignInWindow(request) { [weak self] result in
+            guard let self else { return }
+            signIn = nil
+            Task {
+                do {
+                    if let callback = try result.get() { try await uploader.finishSignIn(request, callback: callback) }
+                } catch YouTubeError.refused(let message) {
+                    self.problem = message
+                } catch {
+                    self.problem = "YouTube could not be reached. Check the internet connection and try again."
+                }
+                self.connecting = false
+                NSApp.activate()
+            }
+        }
+    }
+
+    func disconnectYouTube() {
+        guard let uploader else { return }
+        if uploader.active {
+            let alert = NSAlert()
+            alert.messageText = "Disconnect while videos are waiting to upload?"
+            alert.informativeText = "\(Format.count(uploader.pending.count, "video")) won’t be uploaded. Videos on your drive and already on YouTube stay where they are."
+            alert.addButton(withTitle: "Stay Connected")
+            alert.addButton(withTitle: "Disconnect")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        Task { await uploader.disconnect() }
+    }
+
+    /// Videos on the drive that this day's saved clips are in.
+    func savedVideos(_ day: Plan.Day) -> [String] {
+        let names = Set(day.clips.compactMap(\.file))
+        return names.sorted().map { URL(fileURLWithPath: archive).appending(path: $0).path }
+    }
+
+    private func keepAwakeForUploads(_ active: Bool) {
+        if active, uploadAwake == nil {
+            uploadAwake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Uploading videos to YouTube")
+        } else if !active, let token = uploadAwake {
+            ProcessInfo.processInfo.endActivity(token)
+            uploadAwake = nil
+        }
     }
 
     private func pickFolder(_ message: String, button: String) -> URL? {

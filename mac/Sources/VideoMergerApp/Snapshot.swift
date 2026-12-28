@@ -1,10 +1,14 @@
 #if DEBUG
 import AppKit
+import SwiftUI
+import VideoMergerCore
 
 /// Development only. Drives the app from environment variables and writes PNGs of its window:
 /// VIDEOMERGER_OPEN=folder VIDEOMERGER_SHOTS="4=/tmp/a.png,save,9=/tmp/b.png,quit"
 @MainActor
 enum Snapshot {
+    private static var settings: NSWindow?
+
     static func run(_ model: AppModel) {
         let environment = ProcessInfo.processInfo.environment
         guard let shots = environment["VIDEOMERGER_SHOTS"] else { return }
@@ -15,6 +19,19 @@ enum Snapshot {
                 switch parts[0] {
                 case "light": NSApp.appearance = NSAppearance(named: .aqua)
                 case "save": model.save()
+                case "settings":
+                    let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView().environment(model)))
+                    window.title = "Settings"
+                    window.makeKeyAndOrderFront(nil)
+                    settings = window
+                case "die": exit(0)
+                case "send": model.plan?.day(parts[1]).map { model.savedVideos($0) }?.forEach { model.uploader?.add($0, privacy: model.privacy) }
+                case "connect":
+                    let request = SignInRequest(clientID: "1-fake.apps.googleusercontent.com")
+                    try? await model.uploader?.finishSignIn(request, callback: URL(string: "\(request.redirect)?code=c&state=\(request.state)")!)
+                case "uploads": model.showingUploads = true
+                case "uploaded": while model.isUploading { try? await Task.sleep(for: .seconds(0.2)) }
+                case "nosummary": model.summary = nil
                 case "stop": model.stop()
                 case "select": model.selected = parts[1]
                 case "combine": model.plan?.day(parts[1]).map { model.setCombined($0, true) }
@@ -35,7 +52,8 @@ enum Snapshot {
 
     private static func capture(_ path: String) {
         guard let main = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 400 }) else { return }
-        let window = main.attachedSheet ?? main
+        let popover = NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") }
+        let window = settings ?? popover ?? main.attachedSheet ?? main
         // cacheDisplay leaves the glass sidebar blank, and the SDK hides this call. An app may read its own windows.
         typealias WindowImage = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),

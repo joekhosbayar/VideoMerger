@@ -62,9 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
-    /// Closing the window during a save keeps going. Clicking the Dock icon brings it back.
+    /// Closing the window during a save or upload keeps going. Clicking the Dock icon brings it back.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !(model?.isSaving ?? false)
+        !(model?.isSaving ?? false) && !(model?.isUploading ?? false)
     }
 
     /// Folders dropped on the Dock icon.
@@ -73,8 +73,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model?.isSaving == true else { return .terminateNow }
+        guard let model, model.isSaving || model.isUploading else { return .terminateNow }
         let alert = NSAlert()
+        if !model.isSaving {
+            alert.messageText = "Videos are still uploading to YouTube"
+            alert.informativeText = "If you quit now, they continue where they left off the next time you open VideoMerger."
+            alert.addButton(withTitle: "Keep Uploading")
+            alert.addButton(withTitle: "Quit")
+            return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
+        }
         alert.messageText = "Stop saving and quit?"
         alert.informativeText = "Finished videos stay on the drive. The one in progress is removed, and you can save it again later. Your original clips are untouched."
         alert.addButton(withTitle: "Keep Saving")
@@ -113,6 +120,21 @@ struct SettingsView: View {
                 Text("Best quality, much slower").tag(false)
             }
             .disabled(model.isSaving)
+            if let uploader = model.uploader {
+                Section("YouTube") {
+                    LabeledContent(uploader.channel?.name ?? "Not connected") {
+                        if uploader.connected {
+                            Button("Disconnect", action: model.disconnectYouTube)
+                        } else {
+                            Button("Connect…", action: model.connectYouTube).disabled(model.connecting)
+                        }
+                    }
+                    Picker("Who can watch new uploads", selection: $model.privacy) {
+                        Text("Private, only you").tag(Privacy.private)
+                        Text("Unlisted, anyone with the link").tag(Privacy.unlisted)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(width: 520)

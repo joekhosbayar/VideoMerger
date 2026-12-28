@@ -129,6 +129,9 @@ private struct DayView: View {
     }
 
     @ViewBuilder private var notes: some View {
+        if let uploader = model.uploader, uploader.connected, !day.clips(.saved).isEmpty, !model.isSaving {
+            SavedDayUploads(uploader: uploader, day: day)
+        }
         if day.status == .held {
             VStack(alignment: .leading, spacing: 10) {
                 Text("The drive already has \(existing) from this day. These clips may be in it already, so they won’t be saved unless you say so.")
@@ -307,6 +310,10 @@ struct SaveBar: View {
         }
         .help(plan.archive)
         Spacer()
+        if model.uploader?.connected == true {
+            Toggle("Upload to YouTube, \(model.privacy.rawValue)", isOn: Bindable(model).uploadAfterSaving)
+                .help("Also send each saved video to YouTube as \(model.privacy.rawValue)")
+        }
         if readOnly, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.joekhosbayar.ntfswriter") {
             Button("Open NTFS Writer") { NSWorkspace.shared.open(app) }.controlSize(.large)
         }

@@ -88,3 +88,14 @@ The SwiftUI app holds no merging rules. It runs `engine.py` as a child process a
 - The bundle carries precompiled bytecode and runs with `PYTHONDONTWRITEBYTECODE=1`. Writing into the bundle breaks its signature.
 - New files imported by `engine.py` must be added to the `cp` line in `mac/scripts/build-app.sh`.
 - ffmpeg 6+ dropped the writable `rotate` tag. Tests use `-display_rotation` when it exists.
+
+## 8. YouTube Uploads (`mac/Sources/VideoMergerCore/{YouTube,Uploader}.swift`)
+
+**The Decision:** Uploading lives in the app, not the engine. It starts from a finished file on the drive, so a failed upload can never affect a save. The app calls Google directly and has no server or shared secret: sign-in uses PKCE with an "iOS" client, and the refresh token is in the Keychain.
+
+**Things to keep:**
+- Always send `privacyStatus`. YouTube makes a video public when it is missing.
+- Save the resumable session address before sending data. After any interruption, ask YouTube how much it has and never assume a failed request did nothing; the last answer can be lost after the video was created.
+- A date that is already on the channel is held for the person to decide, because older uploads may be re-rendered versions of the same day.
+- Only the `youtube.upload` and `youtube.readonly` scopes are requested. The app cannot edit or delete videos.
+- `Tests/Support/fake_youtube.py` stands in for Google. Debug builds use it when `VIDEOMERGER_FAKE_YOUTUBE` is set. Tests must never upload to a real channel.
