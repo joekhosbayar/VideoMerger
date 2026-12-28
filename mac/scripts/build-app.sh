@@ -35,6 +35,15 @@ cp ../{engine,importer,probe,merge,joins,core}.py "$ENGINE/app/"
 swift scripts/icon.swift build/icon.iconset
 iconutil -c icns build/icon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 
+# YouTube uploads need a Google "iOS" OAuth client ID. It isn't secret, but belongs to whoever builds the app.
+CLIENT_ID=""
+if [ -f google-client-id.txt ]; then CLIENT_ID="$(tr -d '[:space:]' < google-client-id.txt)"; fi
+if [ -z "$CLIENT_ID" ]; then
+  echo "No mac/google-client-id.txt, so this build has no YouTube uploads. See the README."
+elif ! [[ "$CLIENT_ID" =~ ^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$ ]]; then
+  echo "mac/google-client-id.txt does not hold a Google client ID." >&2; exit 1
+fi
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -51,6 +60,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>GoogleClientID</key><string>$CLIENT_ID</string>
   <key>NSRemovableVolumesUsageDescription</key><string>VideoMerger reads clips from camera cards and saves finished videos to your drive.</string>
   <key>NSDesktopFolderUsageDescription</key><string>VideoMerger reads the clips in folders you choose.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>VideoMerger reads the clips in folders you choose.</string>

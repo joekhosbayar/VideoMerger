@@ -27,6 +27,11 @@ struct ContentView: View {
                 ScanningView()
             }
         }
+        .toolbar {
+            if let uploader = model.uploader {
+                ToolbarItem(placement: .primaryAction) { UploadsButton(uploader: uploader) }
+            }
+        }
         .navigationTitle(model.source?.lastPathComponent ?? "VideoMerger")
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first, !model.isSaving else { return false }
@@ -77,6 +82,10 @@ struct WelcomeView: View {
                     places("Recent", recents, icon: "folder")
                 }
                 .frame(maxWidth: 520, alignment: .leading)
+            }
+
+            if let uploader = model.uploader, !uploader.connected {
+                ConnectPrompt().padding(.horizontal, 8).frame(maxWidth: 520)
             }
         }
         .padding(32)
@@ -185,6 +194,9 @@ struct SummaryView: View {
             VStack(alignment: .leading, spacing: 6) {
                 if summary.photos > 0 {
                     Text("\(Format.count(summary.photos, "photo")) in this folder \(summary.photos == 1 ? "was" : "were") not copied. VideoMerger only saves videos.")
+                }
+                if summary.uploading > 0 {
+                    Text("\(summary.uploading == 1 ? "It is" : "They are") now uploading to YouTube. Leave the app open and the drive plugged in until that finishes. If you can’t, it continues next time.")
                 }
                 Text("Keep the original clips until these videos are backed up somewhere else too.")
             }

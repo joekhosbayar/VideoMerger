@@ -57,6 +57,26 @@ mac/scripts/build-app.sh --install   # builds and copies VideoMerger.app to /App
 
 It follows the same rules as the [card importer](#save-a-camera-card-or-folder-to-the-drive) and shares its record of saved clips. It can also combine a day's mixed formats into one re-encoded video. Change the drive folder and the re-encoding quality in Settings.
 
+### YouTube uploads
+
+Connect a YouTube channel once and every video the app saves is then uploaded to it, as **private** unless you pick unlisted in Settings.
+
+- Uploads run in the background and only start after the video is safely on the drive. The app never deletes anything from the drive or from YouTube.
+- If the drive is unplugged, the internet drops, or the app quits, uploads continue where they left off.
+- Titles are the date, such as `2026 05 13`. If the channel already has a video for that date, the app asks before uploading another.
+- Days saved earlier have an "Upload to YouTube" button.
+
+The app needs a Google client ID, which each person who builds it creates once:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable **YouTube Data API v3**.
+2. Set up the OAuth consent screen for external users, add the scopes `youtube.upload` and `youtube.readonly`, and publish it to **In production**. Publishing needs a homepage and a privacy policy link; this project uses its GitHub page and [PRIVACY.md](PRIVACY.md). In testing mode, only listed test users can connect and Google signs them out every 7 days.
+3. Create an OAuth client of type **iOS** with the bundle ID `com.joekhosbayar.videomerger`. This type works for Mac apps and has no secret.
+4. Put the client ID in `mac/google-client-id.txt` and build again.
+
+Without that file the app builds and works as usual, with no YouTube features. Until Google reviews the project, people see a "Google hasn't verified this app" page when they connect.
+
+### Building and tests
+
 The app is signed for the Mac that builds it, so macOS may ask for folder and drive access again after a rebuild. See [`mac/`](mac) for the code; `cd mac && swift test` runs its tests, and `tests/test_engine.py` covers `engine.py`, the part that does the work.
 
 ## Browser UI
