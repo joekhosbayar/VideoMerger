@@ -36,11 +36,13 @@ def make_clip(ffmpeg_exe, tmp_path):
 
         if rotate is not None:
             tagged = tmp_path / f"__rot_{name}"
-            subprocess.run(
-                [ffmpeg_exe, "-y", "-v", "error", "-i", str(path), "-c", "copy",
-                 "-metadata:s:v:0", f"rotate={rotate}", str(tagged)],
-                check=True, capture_output=True,
-            )
+            # ffmpeg 6+ takes -display_rotation; older builds only the metadata tag.
+            new = [ffmpeg_exe, "-y", "-v", "error", "-display_rotation", str(-rotate),
+                   "-i", str(path), "-c", "copy", str(tagged)]
+            old = [ffmpeg_exe, "-y", "-v", "error", "-i", str(path), "-c", "copy",
+                   "-metadata:s:v:0", f"rotate={rotate}", str(tagged)]
+            if subprocess.run(new, capture_output=True).returncode != 0:
+                subprocess.run(old, check=True, capture_output=True)
             tagged.replace(path)
         return path
 

@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,22 @@ _OLD_FOLDER_RE = re.compile(r"^(\d{1,2})-(\d{1,2})-((?:19|20)\d\d)(?!\d)")
 
 class ImportProblem(Exception):
     """Something the person can act on. The message is shown as is."""
+
+
+@contextmanager
+def work_lock(work):
+    """One import at a time, whichever program starts it."""
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    with open(work / "lock", "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ImportProblem("An import is already running.")
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 # --------------------------------------------------------------- recording dates
@@ -327,10 +344,11 @@ class Ledger:
 
 @dataclass
 class Part:
-    """One output file: clips of one day that can be joined without re-encoding."""
+    """One output file: clips of one day, joined as they are unless `target` is set."""
     date: str
     clips: list
     filename: str = ""
+    target: tuple = None  # re-encode mixed formats to this size
 
 
 @dataclass
@@ -377,7 +395,8 @@ def archive_index(archive, years) -> dict:
     return index
 
 
-def make_plan(card, archive, ledger, add_beside=False) -> list:
+def make_plan(card, archive, ledger, add_beside=False, combine=()) -> list:
+    """add_beside is True or a set of dates; combine is a set of dates to re-encode into one video."""
     archive = Path(archive)
     saved = ledger.saved_clips(archive)
     ours = ledger.files()
@@ -396,7 +415,7 @@ def make_plan(card, archive, ledger, add_beside=False) -> list:
         if not day.clips:
             continue
         found = index.get(day.date, [])
-        if not add_beside:
+        if add_beside is not True and day.date not in (add_beside or ()):
             day.existing = [p for p in found
                             if str(p.relative_to(archive)).lower() not in ours]
         folder = archive / day.date[:4]
@@ -404,13 +423,19 @@ def make_plan(card, archive, ledger, add_beside=False) -> list:
         # next to 2026-03-14.mts, where it would look like the same video.
         taken = {p.stem.lower() for p in folder.iterdir()} if folder.is_dir() else set()
         number = 1
-        for clips in probe.split_by_format(day.clips, lambda c: c.info):
+        sets = probe.split_by_format(day.clips, lambda c: c.info)
+        target = None
+        if len(sets) > 1 and day.date in combine:
+            sets = [day.clips]
+            target = probe.build_target_menu([c.info for c in day.clips])[0].dimension
+        for clips in sets:
             while True:
                 stem = day.date if number == 1 else f"{day.date}_{number:02d}"
                 number += 1
                 if stem not in taken:
                     break
-            day.parts.append(Part(day.date, clips, stem + clips[0].path.suffix.lower()))
+            suffix = ".mp4" if target else clips[0].path.suffix.lower()
+            day.parts.append(Part(day.date, clips, stem + suffix, target))
     return [days[d] for d in sorted(days)]
 
 
@@ -486,10 +511,21 @@ def _stage(clips, folder, on_bytes) -> list:
     return staged
 
 
-def save_part(part, card, archive, ledger, staging, ffmpeg_exe, on_step=None, on_bytes=None):
-    """Copy, join, check, and save one output file. Returns its path."""
+def save_part(part, card, archive, ledger, staging, ffmpeg_exe, on_step=None, on_bytes=None,
+              on_fraction=None, cancel=None, **encoding):
+    """Copy, join, check, and save one output file. Returns its path.
+
+    on_fraction(0..1) follows the join itself. `cancel` is a threading.Event;
+    setting it raises merge.MergeCancelled and leaves nothing half-saved.
+    """
     step = on_step or (lambda text: None)
-    count = on_bytes or (lambda n: None)
+
+    def count(number):
+        if cancel is not None and cancel.is_set():
+            raise merge.MergeCancelled()
+        if on_bytes:
+            on_bytes(number)
+
     archive = Path(archive)
     size = sum(c.size for c in part.clips)
     joining = len(part.clips) > 1
@@ -505,17 +541,25 @@ def save_part(part, card, archive, ledger, staging, ffmpeg_exe, on_step=None, on
     staged = _stage(part.clips, work, count)
 
     if joining:
-        step("joining")
-        joined = work / f"joined{part.clips[0].path.suffix.lower()}"
+        step("re-encoding" if part.target else "joining")
+        joined = work / f"joined{Path(part.filename).suffix}"
         infos = [probe.probe_clip(path, ffmpeg_exe) for path, _ in staged]
         errors = []
-        if not merge.run_passthrough_merge(ffmpeg_exe, infos, joined, log=errors.append):
+        if part.target:
+            ok = merge.run_normalize_merge(ffmpeg_exe, infos, part.target, probe.target_fps(infos), joined,
+                                           on_progress=on_fraction, cancel=cancel,
+                                           log=errors.append, **encoding)
+        else:
+            ok = merge.run_passthrough_merge(ffmpeg_exe, infos, joined, on_progress=on_fraction,
+                                             cancel=cancel, log=errors.append)
+        if not ok:
             raise ImportProblem("The clips could not be joined. " + " ".join(errors))
         try:
-            step("checking every frame")
-            joins.check_join([path for path, _ in staged], joined, ffmpeg_exe)
+            if not part.target:
+                step("checking every frame")
+                joins.check_join([path for path, _ in staged], joined, ffmpeg_exe, cancel)
             step("checking playback")
-            joins.check_playback(infos, joined, ffmpeg_exe)
+            joins.check_playback(infos, joined, ffmpeg_exe, cancel)
         except joins.JoinProblem as exc:
             raise ImportProblem(f"{exc} It was not saved to the drive.")
         source, sha = joined, file_hash(joined)

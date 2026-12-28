@@ -7,7 +7,8 @@ Scan a directory for video files and automatically merge clips that were recorde
 - **Auto-discovery** — Scans all video files in a target directory (no more hardcoded file ranges).
 - **Proximity-aware date grouping** — Clips within 1 hour of each other are treated as the same session, even if they fall on different calendar dates (e.g. around midnight in different timezones).
 - **Broad format support** — Works with `.mp4`, `.mov`, `.avi`, `.mkv`, `.mts`, `.m2ts`, and many more out of the box.
-- **Desktop UI** — Visual review of every session with thumbnails, per-clip control, and live progress.
+- **Mac app** — Drop a card or folder, look through the days, and save them to a drive.
+- **Browser UI** — Visual review of every session with thumbnails, per-clip control, and live progress.
 - **CLI interface** — Configure everything from the command line.
 - **Dry-run mode** — Preview what will be merged before committing.
 
@@ -42,9 +43,25 @@ pip install -r requirements.txt
 chmod +x main.py
 ```
 
-## Desktop UI
+## Mac app
 
-The easiest way to use VideoMerger is the built-in interface:
+A native app for Apple silicon Macs on macOS 14 or later. It has its own Python and ffmpeg inside, so nothing else is needed to run it. Building needs Xcode and [uv](https://docs.astral.sh/uv/):
+
+```bash
+mac/scripts/build-app.sh --install   # builds and copies VideoMerger.app to /Applications
+```
+
+1. **Drop a camera card or folder** on the window, or pick a connected card.
+2. **Look through the days.** Untick a day to skip it. Click a clip to preview it, or right-click to leave it out.
+3. **Save.** Each day becomes one video in the drive folder shown at the bottom.
+
+It follows the same rules as the [card importer](#save-a-camera-card-or-folder-to-the-drive) and shares its record of saved clips. It can also combine a day's mixed formats into one re-encoded video. Change the drive folder and the re-encoding quality in Settings.
+
+The app is signed for the Mac that builds it, so macOS may ask for folder and drive access again after a rebuild. See [`mac/`](mac) for the code; `cd mac && swift test` runs its tests, and `tests/test_engine.py` covers `engine.py`, the part that does the work.
+
+## Browser UI
+
+The earlier interface also runs on Intel Macs, Windows and Linux:
 
 ```bash
 python app.py            # or double-click VideoMerger.command in Finder
